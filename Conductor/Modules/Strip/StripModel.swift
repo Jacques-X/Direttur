@@ -12,6 +12,9 @@ struct StripItem: Codable, Equatable {
     var ownScreen: Bool = false
     /// Window height in points; nil means the full height of the screen.
     var height: Double?
+    /// Maximized (⌃⌥↩): fills the whole visible screen, ignoring the strip's edge padding,
+    /// exactly like Maximize off the strip. Implies `ownScreen`.
+    var maximized: Bool = false
 
     /// How much of the strip this item occupies.
     var slotFraction: Double { ownScreen ? 1.0 : widthFraction }
@@ -33,6 +36,7 @@ struct StripItem: Codable, Equatable {
         widthFraction = try c.decode(Double.self, forKey: .widthFraction)
         ownScreen = try c.decodeIfPresent(Bool.self, forKey: .ownScreen) ?? false
         height = try c.decodeIfPresent(Double.self, forKey: .height)
+        maximized = try c.decodeIfPresent(Bool.self, forKey: .maximized) ?? false
     }
 }
 

@@ -53,6 +53,7 @@ final class StripController: WindowWatcherDelegate {
         /// Width and height before "maximize" gave it a screen of its own.
         var preOwnScreenFraction: Double?
         var preOwnScreenHeight: Double?
+        var preOwnScreenOwnScreen: Bool?
         /// Earlier sizes, for Undo (⌃⌥⌫) on the strip.
         var undo: [StripItem] = []
 
@@ -479,6 +480,11 @@ final class StripController: WindowWatcherDelegate {
     private func windowFrames(_ strip: Strip, offset: CGFloat, in g: StripLayout.Geometry) -> [CGRect] {
         let slots = StripLayout.frames(fractions: strip.fractions, offset: offset, in: g)
         return zip(strip.items, slots).map { item, slot in
+            if item.maximized {
+                // The whole visible screen, centered on its slot (the slot itself leaves edge padding).
+                return CGRect(x: slot.midX - g.viewport.width / 2, y: g.viewport.minY,
+                              width: g.viewport.width, height: g.viewport.height)
+            }
             var frame = slot
             if item.ownScreen || g.screenSlots {
                 let w = min(slot.width, StripLayout.width(forFraction: item.widthFraction, in: g))
@@ -615,6 +621,7 @@ final class StripController: WindowWatcherDelegate {
                 presets: config.widthPresets,
                 forward: action == .cycleWidth)
             strip.items[index].widthFraction = next
+            strip.items[index].maximized = false
             strips[displayID] = strip
 
         case .centerWindow:
@@ -691,7 +698,7 @@ final class StripController: WindowWatcherDelegate {
 
         switch action {
         case .maximize, .almostMaximize:
-            return toggleOwnScreen(windowKey: key)
+            return toggleOwnScreen(windowKey: key, fill: action == .maximize)
 
         case .maximizeHeight:
             item.height = nil
@@ -749,7 +756,10 @@ final class StripController: WindowWatcherDelegate {
             return false
         }
 
-        if action != .undo { pushUndo(before, for: key) }
+        if action != .undo {
+            pushUndo(before, for: key)
+            item.maximized = false
+        }
         var strip = hit.strip
         strip.items[i] = item
         strip.focusedKey = key
@@ -803,26 +813,39 @@ final class StripController: WindowWatcherDelegate {
         return true
     }
 
-    /// "Maximize" for a strip window: it gets a screen-wide slot and stays on the strip.
-    /// Pressing it again returns the window to its previous width. Returns false when the
-    /// window is not on a strip, so the normal maximize runs instead.
-    func toggleOwnScreen(windowKey key: String) -> Bool {
+    /// Maximize (`fill`) or Almost Maximize for a strip window. It gets a screen-wide slot and stays
+    /// on the strip: Maximize fills the whole visible screen like it does off the strip, Almost
+    /// Maximize keeps the strip's edge padding. Pressing the same shortcut again returns the window
+    /// to the size it had before. Returns false when the window is not on a strip, so the normal
+    /// maximize runs instead.
+    func toggleOwnScreen(windowKey key: String, fill: Bool = true) -> Bool {
         guard isRunning, let state = tracked[key], let hit = stripContaining(key),
               let i = hit.strip.index(of: key) else { return false }
         var strip = hit.strip
         var item = strip.items[i]
         pushUndo(item, for: key)
-        let isFull = item.widthFraction > 0.98 && (item.ownScreen || config.screenPerWindow)
-        if isFull {
-            item.ownScreen = false
+        let screenWide = item.ownScreen && item.widthFraction > 0.98 && item.height == nil
+        if screenWide && item.maximized == fill {
+            // Already in that state: back to how it was.
+            item.ownScreen = state.preOwnScreenOwnScreen ?? false
             item.widthFraction = state.preOwnScreenFraction ?? (config.screenPerWindow ? 0.6 : config.newWindowWidth)
             item.height = state.preOwnScreenHeight
+            item.maximized = false
+            tracked[key]?.preOwnScreenFraction = nil
+            tracked[key]?.preOwnScreenHeight = nil
+            tracked[key]?.preOwnScreenOwnScreen = nil
         } else {
-            tracked[key]?.preOwnScreenFraction = item.widthFraction
-            tracked[key]?.preOwnScreenHeight = item.height
+            // Remember the size to go back to, unless it is just switching between the two
+            // screen-wide states (then the size from before the first one is kept).
+            if !screenWide || state.preOwnScreenFraction == nil {
+                tracked[key]?.preOwnScreenFraction = item.widthFraction
+                tracked[key]?.preOwnScreenHeight = item.height
+                tracked[key]?.preOwnScreenOwnScreen = item.ownScreen
+            }
             item.height = nil
             item.ownScreen = true
             item.widthFraction = 1
+            item.maximized = fill
         }
         strip.items[i] = item
         strip.focusedKey = key
@@ -1092,6 +1115,7 @@ final class StripController: WindowWatcherDelegate {
             let heightChanged = state.appliedSize.map { abs(frame.height - $0.height) > 6 } ?? false
             if widthChanged || heightChanged {
                 // The user resized it: remember the new size.
+                if let i = strip.index(of: key) { strip.items[i].maximized = false }
                 if widthChanged {
                     strip.setFraction(StripLayout.fraction(forWidth: frame.width, in: g), for: key)
                 }

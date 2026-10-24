@@ -415,6 +415,64 @@ final class StripControllerTests: XCTestCase {
         XCTAssertEqual(a.frame!.height, original.height, accuracy: 1)
     }
 
+    func testMaximizeFillsTheWholeScreenAndPressingAgainGoesBack() {
+        let (a, _, _) = openThree()
+        let controller = makeController()
+        controller.start()
+        let original = a.frame!
+
+        XCTAssertTrue(controller.handleWindowAction(.maximize, windowKey: "a"))
+        XCTAssertEqual(a.frame, FakeEnvironment.viewport, "Same as Maximize off the strip: no edge padding")
+        XCTAssertTrue(controller.isManaged(windowKey: "a"))
+
+        XCTAssertTrue(controller.handleWindowAction(.maximize, windowKey: "a"))
+        XCTAssertEqual(a.frame!.size, original.size)
+    }
+
+    func testMaximizeOnAFullWidthWindowFillsTheScreenInsteadOfShrinkingIt() {
+        let wide = FakeWindow("wide", frame: CGRect(x: 0, y: 0, width: 1000, height: 800))
+        source.windows = [wide]
+        environment.focused = "wide"
+        let controller = makeController()
+        controller.start()
+        let padded = wide.frame!
+        XCTAssertLessThan(padded.width, 1000, "Joins the strip inside the edge padding")
+
+        XCTAssertTrue(controller.handleWindowAction(.maximize, windowKey: "wide"))
+        XCTAssertEqual(wide.frame, FakeEnvironment.viewport)
+
+        XCTAssertTrue(controller.handleWindowAction(.maximize, windowKey: "wide"))
+        XCTAssertEqual(wide.frame!.size, padded.size, "Back to how it was, not 60 %")
+    }
+
+    func testAlmostMaximizeKeepsTheEdgePadding() {
+        let (a, _, _) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        XCTAssertTrue(controller.handleWindowAction(.almostMaximize, windowKey: "a"))
+        let g = geometry(controller)
+        XCTAssertEqual(a.frame!.width, g.usableWidth, accuracy: 1)
+        XCTAssertEqual(a.frame!.height, g.usableHeight, accuracy: 1)
+
+        // Maximize from there fills the screen; pressing it again returns to the original size.
+        XCTAssertTrue(controller.handleWindowAction(.maximize, windowKey: "a"))
+        XCTAssertEqual(a.frame, FakeEnvironment.viewport)
+        XCTAssertTrue(controller.handleWindowAction(.maximize, windowKey: "a"))
+        XCTAssertEqual(a.frame!.width, 600, accuracy: 1)
+    }
+
+    func testResizingAMaximizedWindowEndsMaximize() {
+        let (a, _, _) = openThree()
+        let controller = makeController()
+        controller.start()
+        XCTAssertTrue(controller.handleWindowAction(.maximize, windowKey: "a"))
+
+        XCTAssertTrue(controller.handleWindowAction(.center, windowKey: "a"))
+        XCTAssertEqual(a.frame!.width, 750, accuracy: 1)
+        XCTAssertFalse(controller.snapshot().displays["main"]!.items[0].maximized)
+    }
+
     func testMaximizeHeightFillsTheScreenHeight() {
         let (a, _, _) = openThree()
         let controller = makeController()
