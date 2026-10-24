@@ -918,7 +918,8 @@ final class StripController: WindowWatcherDelegate {
     }
 
     private func handleSwipe(_ event: SwipeEvent) {
-        guard isRunning else { return }
+        // Swipes come from the trackpad directly, not through the event tap, so check the pause here.
+        guard isRunning, !EventBus.shared.isPausedNow else { return }
         let sign: CGFloat = config.swipe.invertDirection ? -1 : 1
 
         // While the overview is open the swipe turns the ring instead of scrolling the strip.

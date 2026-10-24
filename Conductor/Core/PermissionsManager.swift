@@ -40,9 +40,11 @@ final class PermissionsManager: ObservableObject {
         hasInputMonitoring = preflightGranted || inputMonitoringDetectedByEventTap
         if !wasAllGranted && allGranted {
             NotificationCenter.default.post(name: .permissionsAllGranted, object: nil)
-            stopPolling()
+            startPolling()   // slow down to the background rate
         } else if wasAllGranted && !allGranted {
+            Log.input.notice("A required permission was revoked.")
             NotificationCenter.default.post(name: .permissionsRevoked, object: nil)
+            startPolling()   // speed up until it is granted again
         }
     }
 
@@ -102,16 +104,15 @@ final class PermissionsManager: ObservableObject {
 
     // MARK: - Polling
 
-    /// Poll until all permissions are granted, then stop.
+    /// Checks every second while a permission is missing, and every few seconds once everything
+    /// is granted, so a permission revoked in System Settings is noticed promptly. (Conductor is a
+    /// menu bar app and rarely becomes active, so the activation check alone is not enough.)
     func startPolling() {
-        guard pollTimer == nil else { return }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.checkAll()
-                if self?.allGranted == true {
-                    self?.stopPolling()
-                }
-            }
+        let interval: TimeInterval = allGranted ? 5 : 1
+        if let pollTimer, pollTimer.isValid, pollTimer.timeInterval == interval { return }
+        pollTimer?.invalidate()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkAll() }
         }
     }
 

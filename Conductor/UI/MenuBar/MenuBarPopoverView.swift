@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The menu bar popover: a compact menu. Status at the top, a couple of strip actions, then Settings and Quit.
+/// The menu bar popover: a compact menu. Status at the top, module switches, a few actions, then Settings and Quit.
 struct MenuBarPopoverView: View {
 
     @EnvironmentObject var prefs: PreferencesStore
@@ -16,7 +16,18 @@ struct MenuBarPopoverView: View {
 
             if !isHealthy {
                 problemBanner
+            } else if bus.isPaused {
+                pausedBanner
             }
+
+            Divider()
+            VStack(spacing: 0) {
+                moduleToggle("Keyboard", icon: "keyboard", isOn: \.keyboard.enabled)
+                moduleToggle("Windows", icon: "rectangle.3.group", isOn: \.windows.enabled)
+                moduleToggle("Strip", icon: "rectangle.split.3x1", isOn: \.strip.enabled)
+                moduleToggle("Mouse", icon: "cursorarrow", isOn: \.mouse.enabled)
+            }
+            .padding(.vertical, 4)
 
             if prefs.config.strip.enabled {
                 Divider()
@@ -30,6 +41,16 @@ struct MenuBarPopoverView: View {
 
             Divider()
 
+            menuRow(bus.isPaused ? "Resume Conductor" : "Pause Conductor",
+                    icon: bus.isPaused ? "play.circle" : "pause.circle",
+                    detail: pauseShortcutText) {
+                bus.togglePaused()
+            }
+            .disabled(!bus.isRunning)
+
+            menuRow("Gather Off-Screen Windows", icon: "macwindow.on.rectangle", action: gatherWindows)
+                .disabled(!permissions.hasAccessibility)
+
             menuRow(cleaningMode.isActive ? "Unlock Keyboard" : "Clean Keyboard",
                     icon: cleaningMode.isActive ? "lock.open" : "lock",
                     detail: cleaningMode.isActive ? nil : "30 s",
@@ -42,7 +63,7 @@ struct MenuBarPopoverView: View {
             menuRow("Quit Conductor", icon: "power", detail: "⌘Q") { NSApp.terminate(nil) }
         }
         .padding(.bottom, 4)
-        .frame(width: 260)
+        .frame(width: 280)
     }
 
     // MARK: - Pieces
@@ -63,7 +84,45 @@ struct MenuBarPopoverView: View {
     private var statusText: String {
         if !permissions.allGranted { return "Permission needed" }
         if !bus.isRunning { return "Not running" }
+        if bus.isPaused { return "Paused" }
         return "Active"
+    }
+
+    private var pauseShortcutText: String? {
+        prefs.config.general.pauseShortcut.map { HotkeyParser.Combo(keySpec: $0).displayString }
+    }
+
+    private var pausedBanner: some View {
+        HStack {
+            Text("Paused. Remaps, shortcuts and mouse actions are off.")
+                .font(.caption)
+            Spacer()
+            Button("Resume") { bus.setPaused(false) }
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.secondary.opacity(0.15))
+    }
+
+    private func moduleToggle(_ title: String, icon: String, isOn keyPath: WritableKeyPath<ConductorConfig, Bool>) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).frame(width: 18).foregroundStyle(.secondary)
+            Text(title)
+            Spacer()
+            Toggle(title, isOn: Binding(
+                get: { prefs.config[keyPath: keyPath] },
+                set: { value in
+                    prefs.config[keyPath: keyPath] = value
+                    prefs.persist()
+                }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 3)
     }
 
     private var problemBanner: some View {
@@ -113,6 +172,12 @@ struct MenuBarPopoverView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             StripController.current?.perform(action)
         }
+    }
+
+    private func gatherWindows() {
+        NotificationCenter.default.post(name: .closeMenuBarPopover, object: nil)
+        // The strip parks its own scrolled-out windows off-screen on purpose; leave those alone.
+        WindowRescue.gatherOffscreenWindows { StripController.current?.isManaged(windowKey: $0) == true }
     }
 
     private func openSettings() {

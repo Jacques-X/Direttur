@@ -81,6 +81,6 @@
   "general": {
     "launch_at_login": false,
     "show_menu_bar_icon": true,
-    "check_for_updates": true
+    "pause_shortcut": { "key": "p", "modifiers": ["ctrl", "option", "cmd"] }
   }
 }

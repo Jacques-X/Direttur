@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 extension Notification.Name {
@@ -72,6 +73,8 @@ final class MenuBarController {
     private var popover: NSPopover?
     private var eventMonitor: Any?
     private var contextMenu: NSMenu?
+    private var pauseItem: NSMenuItem?
+    private var pauseObserver: AnyCancellable?
 
     init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -88,6 +91,14 @@ final class MenuBarController {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         buildMenu()
+
+        // While paused the icon is dimmed, so it is obvious that remaps and shortcuts are off.
+        pauseObserver = EventBus.shared.$isPaused
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] paused in
+                self?.statusItem?.button?.appearsDisabled = paused
+                self?.pauseItem?.title = paused ? "Resume Conductor" : "Pause Conductor"
+            }
     }
 
     // MARK: - Popover
@@ -143,6 +154,13 @@ final class MenuBarController {
         let settingsItem = NSMenuItem(title: "Open Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
+        let pause = NSMenuItem(title: "Pause Conductor", action: #selector(togglePause), keyEquivalent: "")
+        pause.target = self
+        menu.addItem(pause)
+        pauseItem = pause
+        let gatherItem = NSMenuItem(title: "Gather Off-Screen Windows", action: #selector(gatherWindows), keyEquivalent: "")
+        gatherItem.target = self
+        menu.addItem(gatherItem)
         let cleaningItem = NSMenuItem(title: "Keyboard Cleaning Mode", action: #selector(toggleKeyboardCleaningMode), keyEquivalent: "")
         cleaningItem.target = self
         menu.addItem(cleaningItem)
@@ -159,6 +177,15 @@ final class MenuBarController {
 
     @objc private func openSettings() {
         SettingsWindowController.shared.show()
+    }
+
+    @objc private func togglePause() {
+        EventBus.shared.togglePaused()
+    }
+
+    @objc private func gatherWindows() {
+        guard PermissionsManager.shared.hasAccessibility else { return }
+        WindowRescue.gatherOffscreenWindows { StripController.current?.isManaged(windowKey: $0) == true }
     }
 
     @objc private func toggleKeyboardCleaningMode() {

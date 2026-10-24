@@ -23,8 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // thread for the system default of about six seconds per call.
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Self.accessibilityTimeout)
 
-        // Boot preferences
-        _ = PreferencesStore.shared
+        // Boot preferences, and pick up edits made to config.json in a text editor.
+        PreferencesStore.shared.startWatchingFile()
 
         // Set up menu bar icon
         menuBarController = MenuBarController()
@@ -42,10 +42,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let perms = PermissionsManager.shared
         perms.checkAll()
 
+        perms.startPolling()
         if perms.allGranted {
             startPipeline()
         } else {
-            perms.startPolling()
             SettingsWindowController.shared.show()
         }
 
@@ -109,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stripModule = stripInput
 
         bus.replaceConsumers([keyboard, mouse, windows, stripInput])
+        bus.setPauseShortcut(prefs.config.general.pauseShortcut.map(HotkeyParser.Combo.init(keySpec:)))
 
         bus.start()
         if prefs.config.strip.enabled { strip.start() }
@@ -118,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func configChanged(_ note: Notification) {
         guard let cfg = note.object as? ConductorConfig else { return }
         applyLaunchAtLogin()
+        EventBus.shared.setPauseShortcut(cfg.general.pauseShortcut.map(HotkeyParser.Combo.init(keySpec:)))
         keyboardModule?.update(config: cfg.keyboard)
         mouseModule?.update(config: cfg.mouse)
         windowModule?.update(config: cfg.windows)

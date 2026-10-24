@@ -7,11 +7,13 @@ struct GeneralSettingsView: View {
     @EnvironmentObject var permissions: PermissionsManager
     @ObservedObject private var login = LoginItemManager.shared
     @ObservedObject private var bus = EventBus.shared
+    @State private var recordingPauseShortcut = false
 
     var body: some View {
         Form {
             Section("Status") {
-                Text(bus.isRunning ? "Input processing is active" : "Input processing is stopped")
+                Text(!bus.isRunning ? "Input processing is stopped"
+                     : bus.isPaused ? "Input processing is paused" : "Input processing is active")
                 if let error = bus.failureMessage { Text(error).foregroundStyle(.orange) }
                 Button("Retry Input Processing") {
                     NotificationCenter.default.post(name: .retryPipeline, object: nil)
@@ -43,6 +45,39 @@ struct GeneralSettingsView: View {
                 }
             }
 
+            Section("Pause") {
+                HStack {
+                    Text("Pause / resume shortcut")
+                    Spacer()
+                    if recordingPauseShortcut {
+                        KeyRecorderView(combo: Binding(
+                            get: { prefs.config.general.pauseShortcut.map(HotkeyParser.Combo.init(keySpec:)) },
+                            set: { newCombo in
+                                defer { recordingPauseShortcut = false }
+                                guard let newCombo, !newCombo.flags.isEmpty,
+                                      let keyName = KeyCodes.name(for: newCombo.keyCode) else { return }
+                                prefs.config.general.pauseShortcut = KeySpec(key: keyName, modifiers: newCombo.flags.modifierStrings)
+                                prefs.persist()
+                            }
+                        ), automaticallyStart: true)
+                        .frame(width: 140, height: 24)
+                    } else {
+                        Text(prefs.config.general.pauseShortcut.map { HotkeyParser.Combo(keySpec: $0).displayString } ?? "None")
+                            .font(.system(.body, design: .monospaced))
+                        Button("Change") { recordingPauseShortcut = true }
+                        if prefs.config.general.pauseShortcut != nil {
+                            Button("Clear") {
+                                prefs.config.general.pauseShortcut = nil
+                                prefs.persist()
+                            }
+                        }
+                    }
+                }
+                Text("While paused, every key, click and scroll passes through untouched until you resume. Windows on the strip stay where they are. The shortcut needs at least one modifier key.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Startup") {
                 Toggle("Launch at login", isOn: Binding(
                     get: { prefs.config.general.launchAtLogin },
@@ -60,6 +95,9 @@ struct GeneralSettingsView: View {
             Section("Config file") {
                 if let error = prefs.errorMessage { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                 if let status = prefs.statusMessage { Text(status).font(.caption).textSelection(.enabled) }
+                Text("Edits made to the file in another app are applied as soon as they are saved.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 HStack {
                     Button("Validate and Reload") { prefs.reload() }
                     Button("Restore Backup") { prefs.restoreBackup() }.disabled(!prefs.hasBackup)

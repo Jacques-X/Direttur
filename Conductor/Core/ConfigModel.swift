@@ -34,12 +34,38 @@ struct ConductorConfig: Codable {
 struct GeneralConfig: Codable {
     var launchAtLogin: Bool = false
     var showMenuBarIcon: Bool = true
-    var checkForUpdates: Bool = true
+    /// Pauses and resumes all of Conductor's input handling, and keeps working while paused.
+    /// nil means no shortcut.
+    var pauseShortcut: KeySpec? = GeneralConfig.defaultPauseShortcut
+
+    static let defaultPauseShortcut = KeySpec(key: "p", modifiers: ["ctrl", "option", "cmd"])
 
     enum CodingKeys: String, CodingKey {
         case launchAtLogin = "launch_at_login"
         case showMenuBarIcon = "show_menu_bar_icon"
-        case checkForUpdates = "check_for_updates"
+        case pauseShortcut = "pause_shortcut"
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
+        showMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? true
+        // Missing (older files) → the default shortcut; an explicit null → no shortcut.
+        if c.contains(.pauseShortcut) {
+            pauseShortcut = try c.decodeIfPresent(KeySpec.self, forKey: .pauseShortcut)
+        } else {
+            pauseShortcut = Self.defaultPauseShortcut
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(launchAtLogin, forKey: .launchAtLogin)
+        try c.encode(showMenuBarIcon, forKey: .showMenuBarIcon)
+        // Written even when nil (as null) so "no shortcut" survives a reload.
+        try c.encode(pauseShortcut, forKey: .pauseShortcut)
     }
 }
 
@@ -549,6 +575,10 @@ extension ConductorConfig {
         }
         try require((1...100).contains(windows.undoHistoryDepth), "Undo history must be 1–100.")
         try require((0.001...0.25).contains(windows.snapToEdges.thresholdFraction), "Invalid snap threshold.")
+        if let pause = general.pauseShortcut {
+            try validateKey(pause)
+            try require(!pause.modifiers.isEmpty, "The pause shortcut needs at least one modifier key.")
+        }
         try require((0...100).contains(strip.gap), "Strip gap must be 0–100 points.")
         try require((0...100).contains(strip.outerPadding), "Strip edge padding must be 0–100 points.")
         try require(!strip.widthPresets.isEmpty && strip.widthPresets.allSatisfy { (0.2...1).contains($0) },
@@ -611,6 +641,9 @@ extension ConductorConfig {
             }
         }
         var downstream: [Input] = []
+        if let pause = general.pauseShortcut {
+            downstream.append(Input(combo: .init(keySpec: pause), label: "pause shortcut"))
+        }
         if mouse.enabled {
             for mapping in mouse.gestureMappings {
                 if let combo = mapping.triggerCombo { downstream.append(Input(combo: combo, label: "mouse action ‘\(mapping.clickAction.displayName)’")) }

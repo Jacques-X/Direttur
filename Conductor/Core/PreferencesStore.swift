@@ -19,6 +19,11 @@ final class PreferencesStore: ObservableObject {
         return encoder
     }()
     private var backupURL: URL { configURL.appendingPathExtension("backup") }
+    /// The file contents Conductor last read or wrote, so its own saves don't look like outside edits.
+    private var lastKnownData: Data?
+    private var directorySource: DispatchSourceFileSystemObject?
+    private var fileSource: DispatchSourceFileSystemObject?
+    private var reloadWork: DispatchWorkItem?
     var configFilePath: String { configURL.path }
     var hasBackup: Bool { FileManager.default.fileExists(atPath: backupURL.path) }
 
@@ -36,7 +41,9 @@ final class PreferencesStore: ObservableObject {
             return save()
         }
         do {
-            let candidate = try Self.decode(Data(contentsOf: configURL))
+            let data = try Data(contentsOf: configURL)
+            lastKnownData = data
+            let candidate = try Self.decode(data)
             config = candidate
             errorMessage = nil
             return true
@@ -84,6 +91,7 @@ final class PreferencesStore: ObservableObject {
                 try data.write(to: backupURL, options: .atomic)
             }
             try data.write(to: configURL, options: .atomic)
+            lastKnownData = data
             errorMessage = nil
             return true
         } catch {
@@ -115,6 +123,7 @@ final class PreferencesStore: ObservableObject {
                 restoredMessage = "Backup restored. Previous file preserved as \(preserved.lastPathComponent)."
             }
             try data.write(to: configURL, options: .atomic)
+            lastKnownData = data
             config = restored
             statusMessage = restoredMessage
             errorMessage = nil
@@ -132,6 +141,59 @@ final class PreferencesStore: ObservableObject {
         } catch {
             errorMessage = "Could not export settings: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: - Watching the file
+
+    /// Reloads automatically when config.json is edited outside Conductor. Invalid edits are
+    /// reported the same way as "Validate and Reload" and leave the running settings alone.
+    func startWatchingFile() {
+        guard directorySource == nil else { return }
+        let directory = configURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // The directory catches editors that save by replacing the file; the file itself
+        // catches editors that write in place.
+        directorySource = Self.watch(directory, events: .write) { [weak self] in
+            Task { @MainActor in self?.configFileTouched() }
+        }
+        rearmFileSource()
+    }
+
+    private func rearmFileSource() {
+        fileSource?.cancel()
+        fileSource = Self.watch(configURL, events: [.write, .extend, .delete, .rename]) { [weak self] in
+            Task { @MainActor in self?.configFileTouched() }
+        }
+    }
+
+    private func configFileTouched() {
+        // A replaced file is a new inode, so watch the current one again.
+        rearmFileSource()
+        reloadWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in self?.reloadIfChangedOnDisk() }
+        }
+        reloadWork = work
+        // Editors often write in several steps; wait for them to finish.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func reloadIfChangedOnDisk() {
+        guard let data = try? Data(contentsOf: configURL), data != lastKnownData else { return }
+        Log.config.info("config.json changed on disk; reloading.")
+        reload()
+        lastKnownData = data
+    }
+
+    private static func watch(_ url: URL, events: DispatchSource.FileSystemEvent,
+                              handler: @escaping () -> Void) -> DispatchSourceFileSystemObject? {
+        let descriptor = open(url.path, O_EVTONLY)
+        guard descriptor >= 0 else { return nil }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: events, queue: .main)
+        source.setEventHandler(handler: handler)
+        source.setCancelHandler { close(descriptor) }
+        source.resume()
+        return source
     }
 
     private func broadcast() {
