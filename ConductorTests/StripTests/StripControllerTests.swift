@@ -57,18 +57,25 @@ private final class FakeWindowSource: WindowSource {
 }
 
 private final class FakeEnvironment: StripEnvironment {
-    /// One 1000 × 800 display (AX space).
+    /// The main display, 1000 × 800 (AX space). Tests can add more to `displays`.
     static let viewport = CGRect(x: 0, y: 0, width: 1000, height: 800)
+    var displays: [(id: String, frame: CGRect)] = [(id: "main", frame: FakeEnvironment.viewport)]
     var focused: String?
 
-    var displayIDs: [String] { ["main"] }
+    var displayIDs: [String] { displays.map { $0.id } }
     func geometry(for displayID: String, config: StripConfig) -> StripLayout.Geometry? {
-        guard displayID == "main" else { return nil }
-        return StripLayout.Geometry(viewport: Self.viewport, padding: CGFloat(config.outerPadding),
+        guard let frame = displays.first(where: { $0.id == displayID })?.frame else { return nil }
+        return StripLayout.Geometry(viewport: frame, padding: CGFloat(config.outerPadding),
                                     gap: CGFloat(config.gap), screenSlots: config.screenPerWindow)
     }
-    func displayID(containing rect: CGRect) -> String { "main" }
-    func displayID(at point: CGPoint) -> String? { Self.viewport.contains(point) ? "main" : nil }
+    func displayID(containing rect: CGRect) -> String {
+        func overlap(_ frame: CGRect) -> CGFloat {
+            let i = frame.intersection(rect)
+            return i.isNull ? 0 : i.width * i.height
+        }
+        return displays.max { overlap($0.frame) < overlap($1.frame) }?.id ?? "main"
+    }
+    func displayID(at point: CGPoint) -> String? { displays.first { $0.frame.contains(point) }?.id }
     var mouseLocation: CGPoint { CGPoint(x: 500, y: 400) }
     var parkingY: CGFloat { 2000 }
     func focusedWindowKey() -> String? { focused }
@@ -341,6 +348,137 @@ final class StripControllerTests: XCTestCase {
         XCTAssertEqual(d.origins.first, spawn, "Resized where it opened, not teleported")
         XCTAssertGreaterThanOrEqual(d.origins.count, 4)
         XCTAssertNotEqual(d.origins.last, spawn)
+    }
+
+    // MARK: Rectangle-style shortcuts on strip windows
+
+    private func geometry(_ controller: StripController) -> StripLayout.Geometry {
+        environment.geometry(for: "main", config: controller.config)!
+    }
+
+    func testEveryWindowShortcutIsHandledOnTheStripOrTakesTheWindowOff() {
+        _ = openThree()
+        let controller = makeController()
+        controller.start()
+
+        for action in WindowAction.allCases {
+            let handled = controller.handleWindowAction(action, windowKey: "a")
+            switch StripController.effect(of: action) {
+            case .handled:
+                XCTAssertTrue(handled, "\(action) should be applied on the strip")
+            case .leavesStrip:
+                XCTAssertFalse(handled, "\(action) should take the window off the strip")
+            }
+            XCTAssertTrue(controller.isManaged(windowKey: "a"), "\(action) must not drop the window by itself")
+        }
+    }
+
+    func testCenterGivesTheSameResultAsOffTheStrip() {
+        let (a, _, _) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        XCTAssertTrue(controller.handleWindowAction(.center, windowKey: "a"))
+
+        let g = geometry(controller)
+        XCTAssertEqual(a.frame!.width, 750, accuracy: 1, "75 % of the screen width")
+        XCTAssertEqual(a.frame!.height, g.usableHeight * 0.75, accuracy: 1)
+        XCTAssertEqual(a.frame!.midX, FakeEnvironment.viewport.midX, accuracy: 1)
+        XCTAssertEqual(a.frame!.midY, FakeEnvironment.viewport.midY, accuracy: 1)
+    }
+
+    func testCenterThirdIsAThirdWideAndFullHeight() {
+        let (a, _, _) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        XCTAssertTrue(controller.handleWindowAction(.centerThird, windowKey: "a"))
+
+        let g = geometry(controller)
+        XCTAssertEqual(a.frame!.width, StripLayout.width(forFraction: 1.0 / 3, in: g), accuracy: 1)
+        XCTAssertEqual(a.frame!.height, g.usableHeight, accuracy: 1)
+        XCTAssertEqual(a.frame!.midX, 500, accuracy: 1)
+    }
+
+    func testMakeLargerGrowsBothWaysAndUndoReverts() {
+        let (a, _, _) = openThree()
+        let controller = makeController()
+        controller.start()
+        let original = a.frame!.size
+
+        XCTAssertTrue(controller.handleWindowAction(.makeLarger, windowKey: "a"))
+        XCTAssertGreaterThan(a.frame!.width, original.width + 50)
+        XCTAssertEqual(a.frame!.height, original.height * 1.1, accuracy: 1)
+
+        XCTAssertTrue(controller.handleWindowAction(.undo, windowKey: "a"))
+        XCTAssertEqual(a.frame!.width, original.width, accuracy: 1)
+        XCTAssertEqual(a.frame!.height, original.height, accuracy: 1)
+    }
+
+    func testMaximizeHeightFillsTheScreenHeight() {
+        let (a, _, _) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        XCTAssertTrue(controller.handleWindowAction(.maximizeHeight, windowKey: "a"))
+        XCTAssertEqual(a.frame!.height, geometry(controller).usableHeight, accuracy: 1)
+    }
+
+    func testMoveRightSwapsWithTheNeighbour() {
+        _ = openThree()
+        let controller = makeController()
+        controller.start()
+
+        XCTAssertTrue(controller.handleWindowAction(.moveRight, windowKey: "a"))
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["b", "a", "c"])
+    }
+
+    func testTilingShortcutTakesTheWindowOffAndUndoPutsItBack() {
+        _ = openThree()
+        let controller = makeController()
+        controller.start()
+
+        XCTAssertFalse(controller.handleWindowAction(.leftHalf, windowKey: "a"))
+        controller.release(windowKey: "a")              // what WindowModule does next
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["b", "c"])
+
+        XCTAssertTrue(controller.restoreEjected(windowKey: "a"))
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["a", "b", "c"])
+        XCTAssertFalse(controller.restoreEjected(windowKey: "a"), "Only once")
+    }
+
+    func testNextDisplayMovesTheWindowToThatDisplaysStrip() {
+        environment.displays.append((id: "side", frame: CGRect(x: 1000, y: 0, width: 800, height: 600)))
+        _ = openThree()
+        let controller = makeController()
+        controller.start()
+
+        XCTAssertTrue(controller.handleWindowAction(.moveToNextDisplay, windowKey: "a"))
+
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["b", "c"])
+        XCTAssertEqual(controller.windowKeys(onDisplay: "side"), ["a"])
+    }
+
+    func testNextDisplayWithTheStripOffThereLeavesTheStrip() {
+        environment.displays.append((id: "side", frame: CGRect(x: 1000, y: 0, width: 800, height: 600)))
+        _ = openThree()
+        let controller = makeController { $0.disabledDisplays = ["side"] }
+        controller.start()
+
+        XCTAssertFalse(controller.handleWindowAction(.moveToNextDisplay, windowKey: "a"))
+    }
+
+    func testTilingAPinnedWindowKeepsItPinned() {
+        let (a, _, _) = openThree()
+        let controller = makeController()
+        controller.start()
+        controller.perform(.togglePin)
+
+        controller.release(windowKey: "a")              // e.g. ⌃⌥← on the pinned window
+        environment.focused = "b"
+        controller.perform(.recallPinned)
+
+        XCTAssertEqual(a.raiseCount, 1, "Still pinned, so Show Pinned Window brings it up")
     }
 
     func testRestoreInsertionIndex() {

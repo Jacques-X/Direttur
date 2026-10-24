@@ -156,4 +156,47 @@ final class WindowActionsTests: XCTestCase {
 
         _ = MouseModule(config: config)
     }
+
+    // MARK: - Real target frames for every action
+
+    private let visible = CGRect(x: 0, y: 25, width: 1440, height: 850)
+
+    func testEveryPlacingActionStaysOnScreen() {
+        let current = CGRect(x: 300, y: 200, width: 700, height: 500)
+        for action in WindowAction.allCases {
+            switch action {
+            case .moveToNextDisplay, .moveToPrevDisplay, .undo:
+                XCTAssertNil(WindowActions.targetFrame(for: action, visibleFrame: visible, currentFrame: current),
+                             "\(action) is handled by WindowModule")
+            default:
+                guard let frame = WindowActions.targetFrame(for: action, visibleFrame: visible, currentFrame: current) else {
+                    return XCTFail("\(action) produced no frame")
+                }
+                XCTAssertTrue(visible.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(action) went off-screen: \(frame)")
+                XCTAssertGreaterThan(frame.width, 0)
+                XCTAssertGreaterThan(frame.height, 0)
+            }
+        }
+    }
+
+    func testCenterIsThreeQuartersOfTheScreenAndCentered() {
+        let frame = WindowActions.targetFrame(for: .center, visibleFrame: visible)!
+        XCTAssertEqual(frame.width, visible.width * 0.75, accuracy: 0.5)
+        XCTAssertEqual(frame.height, visible.height * 0.75, accuracy: 0.5)
+        XCTAssertEqual(frame.midX, visible.midX, accuracy: 0.5)
+        XCTAssertEqual(frame.midY, visible.midY, accuracy: 0.5)
+    }
+
+    func testRelativeActionsChangeTheWindow() {
+        let current = CGRect(x: 300, y: 200, width: 700, height: 500)
+        let larger = WindowActions.targetFrame(for: .makeLarger, visibleFrame: visible, currentFrame: current)!
+        XCTAssertGreaterThan(larger.width, current.width)
+        let smaller = WindowActions.targetFrame(for: .makeSmaller, visibleFrame: visible, currentFrame: current)!
+        XCTAssertLessThan(smaller.width, current.width)
+        let left = WindowActions.targetFrame(for: .moveLeft, visibleFrame: visible, currentFrame: current)!
+        XCTAssertLessThan(left.minX, current.minX)
+        let taller = WindowActions.targetFrame(for: .maximizeHeight, visibleFrame: visible, currentFrame: current)!
+        XCTAssertEqual(taller.height, visible.height)
+        XCTAssertEqual(taller.minX, current.minX)
+    }
 }

@@ -195,16 +195,11 @@ final class WindowModule: EventConsumer {
         guard let window = mover.focusedWindow() else { return }
         let windowId = mover.windowIdentifier(of: window)
 
-        // Resize and nudge shortcuts adjust a strip window in place instead of ejecting it.
+        // A window on the strip: the strip applies the shortcut and the window stays on the strip
+        // (see StripController.handleWindowAction). Halves, thirds, corners and the like return
+        // false: they take the window off the strip below, and Undo puts it back.
         if StripController.current?.handleWindowAction(action, windowKey: windowId) == true { return }
-
-        // Maximize on a strip window gives it a full-width slot on the strip instead of leaving it.
-        if action == .maximize || action == .almostMaximize,
-           StripController.current?.toggleOwnScreen(windowKey: windowId) == true {
-            return
-        }
-
-        // A tiling shortcut takes the window off the strip so the two don't fight over it.
+        if action == .undo, StripController.current?.restoreEjected(windowKey: windowId) == true { return }
         if action != .undo { StripController.current?.release(windowKey: windowId) }
 
         // Get current frame in AX space
@@ -242,7 +237,7 @@ final class WindowModule: EventConsumer {
         ) else { return }
 
         if action == .center, isFinderFrontmost {
-            quartzTarget = centeredFrame(size: WindowModule.finderPreferredCenterSize, in: screen.visibleFrame)
+            quartzTarget = centeredFrame(size: StripController.finderCenterSize, in: screen.visibleFrame)
         }
 
         // Convert to AX space and apply
@@ -271,10 +266,6 @@ final class WindowModule: EventConsumer {
             mover.setFrame(ScreenHelper.quartzToAX(rect: centeredQuartzFrame), on: window)
         }
     }
-
-    /// Finder's preferred new-window size. When centering a Finder window we use this fixed
-    /// size instead of 75 % of the screen so it matches what Finder naturally opens at.
-    private static let finderPreferredCenterSize = CGSize(width: 940, height: 430)
 
     private var isFinderFrontmost: Bool {
         NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder"

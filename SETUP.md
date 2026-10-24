@@ -114,11 +114,23 @@ Default shortcuts (all ⌃⌘, so they do not clash with the Rectangle-style one
 | Pin window | ⌃⌘ P |
 | Show pinned window | ⌃⌘⇧ P |
 
-**Rectangle-style shortcuts on a strip window.** Maximize (⌃⌥↩) fills the window's screen and stays on
-the strip; press it again to go back. Larger / smaller / wider / narrower / taller / shorter resize it
-in place, and Center (⌃⌥C) re-centers it. Move left/right/up/down do nothing there. Any other tiling
-shortcut (halves, thirds, corners, next display…) takes the window off the strip; *Float / Tile Window*
-puts it back.
+**Rectangle-style shortcuts on a strip window.** Every window shortcut works on a strip window and gives
+the same result as off the strip, while the window stays on the strip:
+
+| Shortcut | On a strip window |
+|---|---|
+| Maximize, Almost Maximize (⌃⌥↩) | A screen of its own; press again to go back |
+| Center (⌃⌥C) | 75 % of the screen, centered (Finder: its usual window size) |
+| Center Half / Third / Two-Thirds / Three-Fourths | That width, full height, centered |
+| Larger / Smaller (⌃⌥= / ⌃⌥-) | Grows or shrinks both ways |
+| Wider / Narrower, Taller / Shorter, Maximize Height | Resizes in place |
+| Move Left / Right | Swaps it with its neighbour on the strip (Up / Down do nothing) |
+| Next / Previous Display (⌃⌥⌘→ / ←) | Joins that display's strip (leaves the strip if it's off there) |
+| Undo (⌃⌥⌫) | Reverts the last of these changes |
+
+Halves, thirds, fourths and corners place a window at a fixed spot on the screen, which the strip can't
+keep, so they take the window off the strip; Undo right after puts it back where it was. *Float / Tile
+Window* also puts it back. A pinned window stays pinned when you tile it.
 
 **Scrolling.** Hold **Option** and two-finger scroll, or turn on **Trackpad swipe** (three or four
 fingers). macOS also reacts to those swipes, so switch the matching gesture off or to a different
@@ -130,8 +142,7 @@ Conductor raises it again whenever you move around the strip, so it tries to sta
 macOS keeps the active app's windows above every other app's and lets no other app override that, so
 once the strip lands on another app's window, the pinned window usually ends up behind it.
 *Show pinned window* (⌃⌘⇧P, or **Show Pinned** in the menu) brings it properly to the front; press it
-again to go back to the strip window you were on. With several pinned windows it brings up the newest. You can drag and resize a pinned window freely. Press the shortcut again, use a
-tiling shortcut on it, or close it to unpin. Pins are not remembered after quitting Conductor.
+again to go back to the strip window you were on. With several pinned windows it brings up the newest. You can drag and resize a pinned window freely. Press the shortcut again or close it to unpin. Pins are not remembered after quitting Conductor.
 
 ### Window overview (circular)
 

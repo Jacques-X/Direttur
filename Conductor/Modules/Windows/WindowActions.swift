@@ -11,7 +11,15 @@ enum WindowActions {
         screen: NSScreen,
         currentFrame: CGRect? = nil
     ) -> CGRect? {
-        let f = screen.visibleFrame  // excludes menu bar and Dock, bottom-left origin
+        targetFrame(for: action, visibleFrame: screen.visibleFrame, currentFrame: currentFrame)
+    }
+
+    /// The same, from a screen's visible frame (menu bar and Dock excluded, bottom-left origin).
+    static func targetFrame(
+        for action: WindowAction,
+        visibleFrame f: CGRect,
+        currentFrame: CGRect? = nil
+    ) -> CGRect? {
 
         switch action {
         // Halves

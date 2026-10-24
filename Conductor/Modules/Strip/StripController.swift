@@ -53,6 +53,8 @@ final class StripController: WindowWatcherDelegate {
         /// Width and height before "maximize" gave it a screen of its own.
         var preOwnScreenFraction: Double?
         var preOwnScreenHeight: Double?
+        /// Earlier sizes, for Undo (⌃⌥⌫) on the strip.
+        var undo: [StripItem] = []
 
         init(_ window: ManagedWindow) { self.window = window }
     }
@@ -60,6 +62,13 @@ final class StripController: WindowWatcherDelegate {
 
     /// Windows the user took off the strip (float, tiling shortcuts). They are not adopted again.
     private var floating: Set<String> = []
+    /// Windows a tiling shortcut took off the strip, and where they were, so Undo can put them back.
+    private struct Ejected {
+        let displayID: String
+        let item: StripItem
+        let index: Int
+    }
+    private var ejected: [String: Ejected] = [:]
     /// Windows the user pinned: they leave the strip, stay exactly where they are (same size and
     /// position), and are raised again whenever you move around the strip, so they stay on top.
     private var pinned: [String: ManagedWindow] = [:]
@@ -212,6 +221,7 @@ final class StripController: WindowWatcherDelegate {
         rendered.removeAll()
         tracked.removeAll()
         floating.removeAll()
+        ejected.removeAll()
         pinned.removeAll()
         pinOrder.removeAll()
         recallReturnKey = nil
@@ -363,6 +373,7 @@ final class StripController: WindowWatcherDelegate {
         var state = Tracked(window)
         state.restoreRank = plan.rank
         tracked[window.key] = state
+        ejected[window.key] = nil
         var strip = strips[plan.displayID] ?? Strip()
         let item = StripItem(key: window.key, bundleId: window.bundleId,
                              title: window.title, widthFraction: plan.fraction,
@@ -624,50 +635,170 @@ final class StripController: WindowWatcherDelegate {
         persistSoon()
     }
 
-    /// Resize and nudge shortcuts on a strip window. Width changes stay on the strip (the window
-    /// is re-centered in its slot); height is fixed, and moving or centering is already handled by the
-    /// strip, so those do nothing. Returns false for everything else (halves, thirds, ...), which
-    /// still hands the window back to the desktop.
+    // MARK: - Window shortcuts (Rectangle-style) on strip windows
+
+    /// What a Rectangle-style shortcut does to a window on the strip.
+    enum WindowActionEffect: Equatable {
+        /// The strip applies it and the window stays on the strip.
+        case handled
+        /// The shortcut places the window somewhere fixed on the screen (halves, thirds, corners…),
+        /// which the strip can't keep, so the window leaves the strip and is tiled normally.
+        case leavesStrip
+    }
+
+    /// How every window action treats a strip window. Kept in one place so tests can check that
+    /// no shortcut is forgotten.
+    static func effect(of action: WindowAction) -> WindowActionEffect {
+        switch action {
+        case .maximize, .almostMaximize, .maximizeHeight,
+             .center, .centerHalf, .centerThird, .centerTwoThirds, .centerThreeFourths,
+             .makeLarger, .makeSmaller, .makeWider, .makeNarrower, .makeTaller, .makeShorter,
+             .moveLeft, .moveRight, .moveUp, .moveDown,
+             .moveToNextDisplay, .moveToPrevDisplay, .undo:
+            return .handled
+        case .leftHalf, .rightHalf, .topHalf, .bottomHalf,
+             .leftThird, .rightThird, .leftTwoThirds, .rightTwoThirds,
+             .leftFourth, .centerLeftFourth, .centerRightFourth, .rightFourth,
+             .leftThreeFourths, .rightThreeFourths,
+             .topLeft, .topRight, .bottomLeft, .bottomRight:
+            return .leavesStrip
+        }
+    }
+
+    /// Finder's preferred size when centered (matches what Finder opens new windows at).
+    static let finderCenterSize = CGSize(width: 940, height: 430)
+    private static let undoDepth = 20
+
+    /// Applies a Rectangle-style shortcut to a strip window so it gets the same result as off the
+    /// strip, while staying on the strip:
+    /// - Maximize / Almost Maximize: a screen of its own (press again to go back).
+    /// - Center: 75 % of the screen, centered (Finder: its usual window size), like off the strip.
+    /// - Center Half / Third / Two-Thirds / Three-Fourths: that width, full height, centered.
+    /// - Larger / Smaller, Wider / Narrower, Taller / Shorter, Maximize Height: resize in place.
+    /// - Move Left / Right: swap with the neighbour on the strip. Move Up / Down: nothing to do.
+    /// - Next / Previous Display: join that display's strip (or leave the strip if it's off there).
+    /// - Undo: reverts the last size change made with these shortcuts.
+    /// Returns false when the window should leave the strip (see `effect(of:)`) or is not on it.
     func handleWindowAction(_ action: WindowAction, windowKey key: String) -> Bool {
         guard isRunning, tracked[key] != nil, let hit = stripContaining(key),
-              let i = hit.strip.index(of: key) else { return false }
-        let step = 0.1
-        var delta: Double?
+              let i = hit.strip.index(of: key), let g = geometry(hit.id),
+              Self.effect(of: action) == .handled
+        else { return false }
+
+        var item = hit.strip.items[i]
+        let before = item
+        var centerOnScreen = false
+
         switch action {
-        case .makeLarger, .makeWider: delta = step
-        case .makeSmaller, .makeNarrower: delta = -step
+        case .maximize, .almostMaximize:
+            return toggleOwnScreen(windowKey: key)
+
+        case .maximizeHeight:
+            item.height = nil
+
+        case .center:
+            let size = item.bundleId == "com.apple.finder"
+                ? Self.finderCenterSize
+                : CGSize(width: g.viewport.width * 0.75, height: g.usableHeight * 0.75)
+            item.widthFraction = Self.clampedFraction(StripLayout.fraction(forWidth: size.width, in: g))
+            item.height = Self.height(Double(size.height), in: g)
+            centerOnScreen = true
+
+        case .centerHalf, .centerThird, .centerTwoThirds, .centerThreeFourths:
+            let fractions: [WindowAction: Double] = [.centerHalf: 0.5, .centerThird: 1.0 / 3,
+                                                     .centerTwoThirds: 2.0 / 3, .centerThreeFourths: 0.75]
+            item.widthFraction = Self.clampedFraction(fractions[action] ?? 0.5)
+            item.height = nil
+            centerOnScreen = true
+
+        case .makeLarger, .makeSmaller:
+            let grow = action == .makeLarger
+            item.widthFraction = Self.clampedFraction(item.widthFraction + (grow ? 0.1 : -0.1))
+            let current = item.height ?? Double(g.usableHeight)
+            item.height = Self.height(current * (grow ? 1.1 : 0.9), in: g)
+
+        case .makeWider, .makeNarrower:
+            item.widthFraction = Self.clampedFraction(item.widthFraction + (action == .makeWider ? 0.1 : -0.1))
+
         case .makeTaller, .makeShorter:
-            guard let g = geometry(hit.id) else { return true }
+            let current = item.height ?? Double(g.usableHeight)
+            item.height = Self.height(current + (action == .makeTaller ? 1 : -1) * 0.1 * Double(g.usableHeight), in: g)
+
+        case .moveLeft, .moveRight:
             var strip = hit.strip
-            let current = strip.items[i].height ?? Double(g.usableHeight)
-            let next = current + (action == .makeTaller ? 1 : -1) * 0.1 * Double(g.usableHeight)
-            strip.items[i].height = next >= Double(g.usableHeight) - 1 ? nil : max(120, next)
+            strip.focusedKey = key
+            strip.moveFocusedWindow(by: action == .moveLeft ? -1 : 1)
             strips[hit.id] = strip
+            lastFocusedKey = key
+            reveal(hit.id)
             render(hit.id, animated: true)
             persistSoon()
             return true
-        case .center:
-            // Snap the window back to the middle of its slot (and scroll the strip so it is centered).
-            tracked[key]?.lastPlaced = nil
-            tracked[key]?.appliedSize = nil
-            strips[hit.id]?.focusedKey = key
-            lastFocusedKey = key
-            reveal(hit.id, center: true)
-            render(hit.id, animated: true)
+
+        case .moveUp, .moveDown:
             return true
-        case .moveLeft, .moveRight, .moveUp, .moveDown:
-            return true
+
+        case .moveToNextDisplay, .moveToPrevDisplay:
+            return moveToAdjacentDisplay(key, forward: action == .moveToNextDisplay)
+
+        case .undo:
+            guard let previous = tracked[key]?.undo.popLast() else { return true }
+            item = previous
+
         default:
             return false
         }
-        guard let delta else { return false }
+
+        if action != .undo { pushUndo(before, for: key) }
         var strip = hit.strip
-        strip.items[i].widthFraction = min(1, max(StripLayout.minFraction, strip.items[i].widthFraction + delta))
+        strip.items[i] = item
         strip.focusedKey = key
         strips[hit.id] = strip
         lastFocusedKey = key
-        reveal(hit.id)
+        reveal(hit.id, center: centerOnScreen ? true : nil)
         render(hit.id, animated: true)
+        persistSoon()
+        return true
+    }
+
+    private static func clampedFraction(_ fraction: Double) -> Double {
+        min(1, max(StripLayout.minFraction, fraction))
+    }
+
+    /// A window height for the strip: nil (full height) when it would fill the screen.
+    private static func height(_ height: Double, in g: StripLayout.Geometry) -> Double? {
+        height >= Double(g.usableHeight) - 1 ? nil : max(120, height)
+    }
+
+    private func pushUndo(_ item: StripItem, for key: String) {
+        tracked[key]?.undo.append(item)
+        if let count = tracked[key]?.undo.count, count > Self.undoDepth {
+            tracked[key]?.undo.removeFirst(count - Self.undoDepth)
+        }
+    }
+
+    /// Moves a strip window to the next or previous display's strip. Returns false when the strip
+    /// is switched off on that display, so the window leaves the strip and is moved normally.
+    private func moveToAdjacentDisplay(_ key: String, forward: Bool) -> Bool {
+        guard let hit = stripContaining(key), let item = hit.strip.items.first(where: { $0.key == key }) else { return false }
+        let ids = environment.displayIDs
+        guard ids.count > 1, let index = ids.firstIndex(of: hit.id) else { return true }   // one display: nothing to do
+        let target = ids[(index + (forward ? 1 : ids.count - 1)) % ids.count]
+        guard isEnabled(display: target), geometry(target) != nil else { return false }
+
+        var from = hit.strip
+        from.remove(key: key)
+        strips[hit.id] = from
+        var to = strips[target] ?? Strip()
+        to.insert(item, at: nil, focus: true)       // beside that display's focused window
+        strips[target] = to
+        tracked[key]?.appliedSize = nil
+        lastFocusedKey = key
+        for id in [hit.id, target] {
+            reveal(id)
+            render(id, animated: true)
+        }
+        tracked[key]?.window.raise()
         persistSoon()
         return true
     }
@@ -680,6 +811,7 @@ final class StripController: WindowWatcherDelegate {
               let i = hit.strip.index(of: key) else { return false }
         var strip = hit.strip
         var item = strip.items[i]
+        pushUndo(item, for: key)
         let isFull = item.widthFraction > 0.98 && (item.ownScreen || config.screenPerWindow)
         if isFull {
             item.ownScreen = false
@@ -702,14 +834,32 @@ final class StripController: WindowWatcherDelegate {
         return true
     }
 
-    /// Hands a window back to normal desktop behaviour (used by tiling shortcuts and drag-to-snap).
+    /// Takes a window off the strip because a tiling shortcut (halves, thirds, corners…) is about
+    /// to place it. Undo puts it back where it was. Pinned and floating windows are left as they are.
     func release(windowKey key: String) {
-        if pinned[key] != nil {
-            // About to be tiled by hand: it is no longer pinned.
-            forgetPin(key)
-            return
-        }
+        guard tracked[key] != nil, let hit = stripContaining(key), let i = hit.strip.index(of: key) else { return }
+        ejected[key] = Ejected(displayID: hit.id, item: hit.strip.items[i], index: i)
         detachToFloating(key)
+    }
+
+    /// Undo after a tiling shortcut took the window off the strip: put it back where it was.
+    /// Returns false when there is nothing to restore (then the normal undo runs).
+    func restoreEjected(windowKey key: String) -> Bool {
+        guard isRunning, tracked[key] == nil, let saved = ejected.removeValue(forKey: key),
+              let window = windowSource.window(forKey: key), window.isEligible,
+              geometry(saved.displayID) != nil
+        else { return false }
+        floating.remove(key)
+        tracked[key] = Tracked(window)
+        var strip = strips[saved.displayID] ?? Strip()
+        strip.insert(saved.item, at: min(saved.index, strip.items.count), focus: true)
+        strips[saved.displayID] = strip
+        lastFocusedKey = key
+        reveal(saved.displayID)
+        render(saved.displayID, animated: true)
+        window.raise()
+        persistSoon()
+        return true
     }
 
     // MARK: - Pinning
@@ -835,6 +985,7 @@ final class StripController: WindowWatcherDelegate {
         overview.close()
         floating.remove(key)
         forgetPin(key)
+        ejected[key] = nil
 
         // Closing the window you were using: focus moves to the window that slides into its place,
         // instead of wherever the app or macOS decides (often a window far away on the strip).
