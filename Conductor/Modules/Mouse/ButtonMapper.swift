@@ -189,7 +189,9 @@ final class ButtonMapper {
         guard let event = CGEvent(
             mouseEventSource: nil,
             mouseType: isDown ? .otherMouseDown : .otherMouseUp,
-            mouseCursorPosition: NSEvent.mouseLocation.cgPoint,
+            // CGEvent locations use global top-left coordinates. NSEvent.mouseLocation is bottom-left,
+            // which put the click (and the pointer) at a mirrored height on the screen.
+            mouseCursorPosition: CGEvent(source: nil)?.location ?? .zero,
             mouseButton: .center
         ) else { return }
         event.setIntegerValueField(EventBus.syntheticMarkerField, value: 1)
@@ -204,8 +206,4 @@ private extension MouseButtonAction {
         default: return false
         }
     }
-}
-
-extension NSPoint {
-    var cgPoint: CGPoint { CGPoint(x: x, y: y) }
 }

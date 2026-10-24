@@ -15,8 +15,29 @@ enum ScrollCurve {
         return sign * curved * 9.0 * multiplier
     }
 
-    /// Velocity decay: multiply by this each animation frame (60fps).
-    /// At decayFactor = 0.88 and 60fps, velocity reaches ~1% of original after ~36 frames (~600ms).
+    /// The reference frame length that `factor` and velocities are expressed in.
+    static let referenceFrame: Double = 1.0 / 60.0
+
+    /// Advances a decaying scroll by `elapsed` seconds.
+    ///
+    /// `velocity` is in pixels per 1/60 s and `factor` is how much of it survives each 1/60 s
+    /// (0.88 → about 1 % left after 0.6 s). Working from elapsed time instead of counting display
+    /// frames makes the glide last just as long on a 120 Hz ProMotion screen as on a 60 Hz one.
+    /// At exactly 1/60 s per call this reproduces the old per-frame model step for step.
+    ///
+    /// Returns the new velocity and the distance (pixels) covered during `elapsed`.
+    static func advance(velocity: Double, factor: Double, elapsed: Double) -> (velocity: Double, distance: Double) {
+        let frames = max(0, elapsed) / referenceFrame
+        guard factor < 1 else { return (velocity, velocity * frames) }
+        guard factor > 0, frames > 0 else { return frames > 0 ? (0, 0) : (velocity, 0) }
+        let decay = pow(factor, frames)
+        // Sum of v·f, v·f², … over `frames` steps, generalised to fractional steps:
+        // v·f·(1 − f^frames) / (1 − f).
+        let distance = velocity * factor * (1 - decay) / (1 - factor)
+        return (velocity * decay, distance)
+    }
+
+    /// Velocity decay for one 1/60 s step.
     static func decayedVelocity(_ velocity: Double, factor: Double) -> Double {
         velocity * factor
     }

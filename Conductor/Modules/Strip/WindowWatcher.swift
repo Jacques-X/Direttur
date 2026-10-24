@@ -170,13 +170,18 @@ final class WindowWatcher {
         watcher.handle(element: element, notification: notification as String)
     }
 
+    /// The key of a window we already track. Called for every move and resize notification, which
+    /// the strip triggers once per window per animation frame, so it must not scan every window.
     private func knownKey(for element: AXUIElement) -> String? {
-        known.values.first(where: { $0.isSame(as: element) })?.key
+        // Fast path: the window's id is its key.
+        let key = WindowMover.shared.windowIdentifier(of: element)
+        if let window = known[key], window.isSame(as: element) { return key }
+        // A destroyed element may no longer report its id; fall back to comparing elements.
+        return known.values.first(where: { $0.isSame(as: element) })?.key
     }
 
     /// For app-level notifications the element is the application; ask it for its focused window.
-    private func focusedKey(from element: AXUIElement) -> String? {
-        if let key = knownKey(for: element) { return key }
+    private func focusedKey(ofApp element: AXUIElement) -> String? {
         var ref: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &ref) == .success,
               let value = ref,
@@ -195,8 +200,14 @@ final class WindowWatcher {
                 self.delegate?.watcher(self, windowAppeared: window)
             }
 
-        case kAXFocusedWindowChangedNotification, kAXApplicationActivatedNotification:
-            if let key = focusedKey(from: element) {
+        case kAXFocusedWindowChangedNotification:
+            // The element is normally the newly focused window itself.
+            if let key = knownKey(for: element) ?? focusedKey(ofApp: element) {
+                delegate?.watcher(self, windowFocused: key)
+            }
+
+        case kAXApplicationActivatedNotification:
+            if let key = focusedKey(ofApp: element) {
                 delegate?.watcher(self, windowFocused: key)
             }
 

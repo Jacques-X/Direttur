@@ -5,7 +5,7 @@ import CoreGraphics
 /// and moves/resizes the frontmost window using AXUIElement.
 final class WindowModule: EventConsumer {
 
-    // `config` and `shortcuts` are written on main (update) and read on the tap thread.
+    // `config` and `shortcuts` are written on main (update) and read on the input thread.
     private let lock = NSLock()
     private var config: WindowsConfig
     private let mover = WindowMover.shared
@@ -14,7 +14,7 @@ final class WindowModule: EventConsumer {
     private var drag: DragState?
     private var snapRestoreFrames: [String: CGRect] = [:]
     private var previewWindow: NSWindow?
-    /// Tap-thread only: timestamp of the last leftMouseDragged dispatched to main.
+    /// Input-thread only: timestamp of the last leftMouseDragged dispatched to main.
     private var lastDragDispatch: CFAbsoluteTime = 0
     /// Cap so snapRestoreFrames can't grow without bound across long sessions.
     private static let maxSnapRestoreEntries = 64
@@ -55,16 +55,15 @@ final class WindowModule: EventConsumer {
         }
         guard type == .keyDown else { return Unmanaged.passUnretained(event) }
 
-        for (combo, action) in shortcuts {
-            guard combo.matches(event: event) else { continue }
-            // Dispatch on main thread (AXUIElement must be called from main)
-            DispatchQueue.main.async { [weak self] in
-                self?.perform(action: action)
-            }
-            return nil  // suppress the hotkey event
+        // Combo(event:) normalizes flags, so a dictionary lookup matches exactly like combo.matches(event:).
+        guard let action = shortcuts[HotkeyParser.Combo(event: event)] else {
+            return Unmanaged.passUnretained(event)
         }
-
-        return Unmanaged.passUnretained(event)
+        // Dispatch on main thread (AXUIElement must be called from main)
+        DispatchQueue.main.async { [weak self] in
+            self?.perform(action: action)
+        }
+        return nil  // suppress the hotkey event
     }
 
     // MARK: - Drag snapping
