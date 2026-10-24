@@ -32,36 +32,46 @@ final class EventBusPauseTests: XCTestCase {
         return event
     }
 
+    /// Dispatches `event` and reports whether it was let through. (The returned Unmanaged is not
+    /// kept: it points at `event`, which the caller keeps alive.)
+    private func passes(_ type: CGEventType, _ event: CGEvent) -> Bool {
+        bus.dispatch(proxy: proxy, type: type, event: event) != nil
+    }
+
     func testPauseShortcutTogglesAndEverythingElsePassesThroughUntouched() {
         let suspended = expectation(description: "Consumers are told to release held keys")
         let consumer = Consumer(suspended: suspended)
         bus.replaceConsumers([consumer])
         bus.setPauseShortcut(pause)
         let flags: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand]
+        let pauseDown = key(pause.keyCode, down: true, flags: flags)
+        let pauseUp = key(pause.keyCode, down: false, flags: flags)
+        let other = key(0, down: true)
 
-        XCTAssertNil(bus.dispatch(proxy: proxy, type: .keyDown, event: key(pause.keyCode, down: true, flags: flags)))
-        XCTAssertNil(bus.dispatch(proxy: proxy, type: .keyUp, event: key(pause.keyCode, down: false, flags: flags)))
+        XCTAssertFalse(passes(.keyDown, pauseDown))
+        XCTAssertFalse(passes(.keyUp, pauseUp))
         XCTAssertTrue(bus.isPausedNow)
         XCTAssertTrue(bus.isPaused)
         wait(for: [suspended], timeout: 1)
 
-        XCTAssertNotNil(bus.dispatch(proxy: proxy, type: .keyDown, event: key(0, down: true)))
+        XCTAssertTrue(passes(.keyDown, other))
         XCTAssertEqual(consumer.handled, 0, "Nothing reaches the modules while paused")
 
-        XCTAssertNil(bus.dispatch(proxy: proxy, type: .keyDown, event: key(pause.keyCode, down: true, flags: flags)))
+        XCTAssertFalse(passes(.keyDown, pauseDown))
         XCTAssertFalse(bus.isPausedNow)
-        _ = bus.dispatch(proxy: proxy, type: .keyDown, event: key(0, down: true))
+        XCTAssertTrue(passes(.keyDown, other))
         XCTAssertEqual(consumer.handled, 1)
     }
 
     func testPausingFromTheMenuWorksWithoutAShortcut() {
         let consumer = Consumer()
         bus.replaceConsumers([consumer])
+        let other = key(0, down: true)
         bus.setPaused(true)
-        _ = bus.dispatch(proxy: proxy, type: .keyDown, event: key(0, down: true))
+        XCTAssertTrue(passes(.keyDown, other))
         XCTAssertEqual(consumer.handled, 0)
         bus.setPaused(false)
-        _ = bus.dispatch(proxy: proxy, type: .keyDown, event: key(0, down: true))
+        XCTAssertTrue(passes(.keyDown, other))
         XCTAssertEqual(consumer.handled, 1)
     }
 }
