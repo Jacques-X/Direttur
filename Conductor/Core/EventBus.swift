@@ -259,8 +259,9 @@ final class EventBus: ObservableObject {
         guard changed else { return }
         if paused { suspendConsumers() }
         Log.input.info("Input processing \(paused ? "paused" : "resumed", privacy: .public).")
-        let publish = { [weak self] in
-            self?.isPaused = paused
+        // EventBus is a process-wide singleton, so capturing it strongly is fine.
+        let publish = {
+            self.isPaused = paused
             NotificationCenter.default.post(name: .inputPauseChanged, object: paused)
         }
         if Thread.isMainThread { publish() } else { DispatchQueue.main.async(execute: publish) }

@@ -1,6 +1,7 @@
 import XCTest
 @testable import Conductor
 
+@MainActor
 final class ConfigMigrationTests: XCTestCase {
 
     private func roundTrip(_ config: ConductorConfig) throws -> ConductorConfig {
