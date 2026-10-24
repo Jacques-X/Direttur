@@ -25,10 +25,11 @@ open Conductor.xcodeproj
 
 ## In Xcode
 
-1. Select the **Conductor** target → **Signing & Capabilities**
-2. Set your **Team** (your Apple Developer account)
-3. Change the **Bundle Identifier** if desired (default: `com.conductor.Conductor`)
-4. Build & Run (⌘R)
+1. The signing team is set in `project.yml` (`DEVELOPMENT_TEAM`), so `xcodegen generate` keeps it.
+   Change it there if you use a different Apple Developer account. Leave it set: an empty team means
+   ad-hoc signing, and macOS then forgets the Accessibility and Input Monitoring grants on every build.
+2. Change the **Bundle Identifier** if desired (default: `com.conductor.Conductor`)
+3. Build & Run (⌘R). Run the tests with ⌘U.
 
 ## Install in Applications
 
@@ -38,6 +39,9 @@ the local app from `/Applications`, run:
 ```bash
 ./scripts/install.sh
 ```
+
+It builds the optimised Release configuration, since Conductor sits in the path of every
+keystroke and scroll. Use `CONFIGURATION=Debug ./scripts/install.sh` for a debug build.
 
 On first launch, Conductor will show the onboarding screen asking for two permissions:
 - **Accessibility** — to move and resize windows
@@ -54,9 +58,9 @@ After first launch, the config is written to:
 ~/.config/conductor/config.json
 ```
 
-You can edit this file directly in any text editor. Conductor reads it on launch. Use
-**Settings → General → Open** to jump to it, then **Validate and Reload** to apply
-external edits without relaunching.
+You can edit this file directly in any text editor (**Settings → General → Open** jumps to it).
+Conductor watches it and applies your edits as soon as you save. **Validate and Reload** does the
+same by hand.
 
 Conductor validates settings before applying them. Invalid files are left untouched
 and settings errors appear in the app. The previous valid configuration is kept in
@@ -74,6 +78,14 @@ Keyboard rules can be edited, duplicated, disabled, and deleted. Rule editors
 validate keys and show overlaps with mouse and window shortcuts. Mouse input
 reassignment asks before replacing an existing mapping. Recording a shortcut
 temporarily bypasses Conductor's remaps.
+
+## Pausing
+
+**Pause Conductor** (in the menu, or ⌃⌥⌘P by default) lets every key, click, scroll and trackpad swipe
+through untouched until you resume. Tap-hold keys that are held down are released first, so nothing
+gets stuck. The menu bar icon is dimmed while paused. Change or clear the shortcut under
+**Settings → General → Pause** (`general.pause_shortcut` in the config file; `null` means no shortcut).
+The shortcut keeps working while paused.
 
 ## Window strip
 
@@ -131,24 +143,36 @@ circle with live previews; the selected window is at the top.
   back to the icon on some macOS versions.
 
 **Saved state.** The layout (order, widths, heights) is saved to `~/.config/conductor/strip-state.json`
-and restored as your apps reopen. Windows scrolled out of view are parked just below the lowest display;
-turning the strip off or quitting Conductor brings them back.
+and restored as your apps reopen. Windows that have not reopened yet keep their place in the saved
+layout for two minutes, even if you rearrange the strip in the meantime. Windows scrolled out of view
+are parked just below the lowest display; turning the strip off or quitting Conductor brings them back.
+If Conductor crashes or is force-quit while the strip is on, the next launch brings any stranded windows
+back onto the main display. **Gather Off-Screen Windows** in the menu does the same at any time (it
+leaves the strip's own parked windows alone).
 
 Known limits: fixed-size windows (such as System Settings), dialogs, minimized and full-screen windows
 stay free-floating; only windows on the current Space are managed.
 
 ## Menu bar and settings window
 
-The menu bar icon opens a compact menu: status, Overview and Pin Window buttons (when the strip is on),
-Clean Keyboard, Settings and Quit. Modules are switched on and off in Settings, which has tabs along
-the top. Conductor's own window floats above other windows while it is open.
+The menu bar icon opens a compact menu: status, switches for the Keyboard, Windows, Strip and Mouse
+modules, Overview and Pin Window buttons (when the strip is on), Pause Conductor, Gather Off-Screen
+Windows, Clean Keyboard, Settings and Quit. Right-click the icon for a shorter menu. Settings has tabs
+along the top. Conductor's own window floats above other windows while it is open.
+
+## Logs
+
+Conductor logs to the unified log. In Console.app, filter by subsystem `com.conductor.Conductor`
+(categories: input, windows, strip, config, migration), or run
+`log stream --predicate 'subsystem == "com.conductor.Conductor"'`.
 
 ## Importing from existing tools
 
 On first run (after granting permissions), Conductor automatically detects and offers to import from:
 - `~/.config/karabiner/karabiner.json`
 - `~/Library/Application Support/Rectangle/RectangleConfig.json`
-- `~/Library/Application Support/MacMouseFix/config.plist`
+- `~/Library/Application Support/MacMouseFix/config.plist` (button actions become click actions on
+  the Mouse tab, replacing what was set for the same button)
 
 ## Distribution build
 

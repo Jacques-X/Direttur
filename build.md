@@ -1488,3 +1488,28 @@ and mouse-up. Pure, unit-tested pieces: `StripLayout` (geometry), `StripModel` (
 `StripPersistence` (saved layout and restore matching), `Swipe/` (private MultitouchSupport access and
 system-gesture conflict checks), `Overview/` (circular overview panel and ScreenCaptureKit previews).
 Config lives under `strip` in `config.json` (config version 3); see SETUP.md for behaviour.
+
+---
+
+## Addendum: threading and testability (October 2026)
+
+**Input thread.** The event tap no longer runs on the main run loop. `InputThread` owns a dedicated,
+user-interactive thread with its own run loop; `EventBus.start()` adds the tap's source there.
+`EventConsumer.handle` therefore runs on the input thread and must not touch AppKit or Accessibility;
+modules hand that work to the main thread, as before. Tap-hold timers and rule resets in
+`ComplexModificationEngine` run on the same thread (through `InputScheduling`), so the tap-hold state
+machine is single-threaded. `EventConsumer.inputSuspended()` is called when input is paused or stopped
+so modules can release keys they hold down. `EventBus.setPaused` / the pause shortcut bypass all modules.
+
+**Accessibility timeout.** `AXUIElementSetMessagingTimeout(systemWide, 0.5)` at launch bounds every AX
+call, so a hung app cannot stall the main thread for the ~6 s default.
+
+**Strip controller.** `StripController` gets windows from a `WindowSource` (`WindowWatcher` in the app)
+and displays/focus from a `StripEnvironment` (`SystemStripEnvironment`), and keeps one `Tracked` record
+per window. `StripControllerTests` drives it with fake windows and a fake display. `WindowRescue` keeps
+`~/.config/conductor/strip-running` while the strip runs and gathers stranded windows at the next launch
+if the file survived.
+
+**Other.** Smooth scrolling decays by elapsed time (`ScrollCurve.advance`) and sends gesture phases.
+`PreferencesStore.startWatchingFile()` reloads `config.json` on external edits. Logging uses `os.Logger`
+(`Log`). The build uses `SWIFT_STRICT_CONCURRENCY = targeted`.
