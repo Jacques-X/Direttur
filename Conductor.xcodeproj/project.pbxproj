@@ -7,6 +7,12 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0AC66FCA3EAE923D06AC1971 /* EventBusPauseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80D37A3B8F9E3AF2B2D8BF75 /* EventBusPauseTests.swift */; };
+		F0D9FBABCEA580A14B8C52AB /* ImporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A858FB92C4A5D5BFF1E0692 /* ImporterTests.swift */; };
+		F54BFE22684D6DE27D4426DB /* ConfigMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88D5523CD2CD1449C3368BEB /* ConfigMigrationTests.swift */; };
+		277769A9AE6667099F7C772D /* ScrollCurveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C009C2C7E0BD68717265AC2B /* ScrollCurveTests.swift */; };
+		878CEB31A53667D6A5F6FAF5 /* TapHoldEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B7D87F83A91BE5C96951B43 /* TapHoldEngineTests.swift */; };
+		D8D4E7157527271B126687C2 /* StripControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 124DBE1D69C3B12E24A5ED37 /* StripControllerTests.swift */; };
 		B3258F05487EDC4A45DDA823 /* StripEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 071B2C3F0C595F1D5326D5A0 /* StripEnvironment.swift */; };
 		44901579820FEBC5AFC1C6C0 /* WindowRescue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5DFC860466AB30132C12566 /* WindowRescue.swift */; };
 		99905E4D02C286F1CB4586FC /* InputThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED09DD3AD27612DB7430446A /* InputThread.swift */; };
@@ -94,6 +100,12 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		80D37A3B8F9E3AF2B2D8BF75 /* EventBusPauseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventBusPauseTests.swift; sourceTree = "<group>"; };
+		0A858FB92C4A5D5BFF1E0692 /* ImporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImporterTests.swift; sourceTree = "<group>"; };
+		88D5523CD2CD1449C3368BEB /* ConfigMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigMigrationTests.swift; sourceTree = "<group>"; };
+		C009C2C7E0BD68717265AC2B /* ScrollCurveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollCurveTests.swift; sourceTree = "<group>"; };
+		1B7D87F83A91BE5C96951B43 /* TapHoldEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TapHoldEngineTests.swift; sourceTree = "<group>"; };
+		124DBE1D69C3B12E24A5ED37 /* StripControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StripControllerTests.swift; sourceTree = "<group>"; };
 		071B2C3F0C595F1D5326D5A0 /* StripEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StripEnvironment.swift; sourceTree = "<group>"; };
 		A5DFC860466AB30132C12566 /* WindowRescue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowRescue.swift; sourceTree = "<group>"; };
 		ED09DD3AD27612DB7430446A /* InputThread.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputThread.swift; sourceTree = "<group>"; };
@@ -188,9 +200,20 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		968B634386E2181F720C6387 /* CoreTests */ = {
+			isa = PBXGroup;
+			children = (
+				88D5523CD2CD1449C3368BEB /* ConfigMigrationTests.swift */,
+				0A858FB92C4A5D5BFF1E0692 /* ImporterTests.swift */,
+				80D37A3B8F9E3AF2B2D8BF75 /* EventBusPauseTests.swift */,
+			);
+			path = CoreTests;
+			sourceTree = "<group>";
+		};
 		4D03F4E32C436B9217B1821B /* ConductorTests */ = {
 			isa = PBXGroup;
 			children = (
+				968B634386E2181F720C6387 /* CoreTests */,
 				71FE4419371CA6846122DA5E /* KeyboardTests */,
 				82C79E9DBF4417D8A9FDAB1F /* MouseTests */,
 				C81449AE4BFDA224524B8E88 /* StripTests */,
@@ -276,6 +299,7 @@
 			children = (
 				ED57848EAA65885B1DE7315E /* ComboAndRemapRegressionTests.swift */,
 				DE7A9AE6FD051758E3CDCA5E /* KeyRemapperTests.swift */,
+				1B7D87F83A91BE5C96951B43 /* TapHoldEngineTests.swift */,
 			);
 			path = KeyboardTests;
 			sourceTree = "<group>";
@@ -307,6 +331,7 @@
 		82C79E9DBF4417D8A9FDAB1F /* MouseTests */ = {
 			isa = PBXGroup;
 			children = (
+				C009C2C7E0BD68717265AC2B /* ScrollCurveTests.swift */,
 			);
 			path = MouseTests;
 			sourceTree = "<group>";
@@ -374,6 +399,7 @@
 				A6262A80F5D94C35C2843B5F /* StripLayoutTests.swift */,
 				04B76C58B86A3FD65C1ECC55 /* StripModelTests.swift */,
 				46EFD15555830957E95C7EB0 /* SwipeTrackerTests.swift */,
+				124DBE1D69C3B12E24A5ED37 /* StripControllerTests.swift */,
 			);
 			path = StripTests;
 			sourceTree = "<group>";
@@ -620,6 +646,12 @@
 				5D57F87A2C29773BF293277A /* KeyRemapperTests.swift in Sources */,
 				B9EE071FA6BD6F555EF80FA0 /* OverviewLayoutTests.swift in Sources */,
 				B2C48673A5A992FAD987E317 /* StripLayoutTests.swift in Sources */,
+				0AC66FCA3EAE923D06AC1971 /* EventBusPauseTests.swift in Sources */,
+				F0D9FBABCEA580A14B8C52AB /* ImporterTests.swift in Sources */,
+				F54BFE22684D6DE27D4426DB /* ConfigMigrationTests.swift in Sources */,
+				277769A9AE6667099F7C772D /* ScrollCurveTests.swift in Sources */,
+				878CEB31A53667D6A5F6FAF5 /* TapHoldEngineTests.swift in Sources */,
+				D8D4E7157527271B126687C2 /* StripControllerTests.swift in Sources */,
 				C46F4C5F29522BA3E05748E7 /* StripModelTests.swift in Sources */,
 				9B42D796B072D0B9829D724D /* SwipeTrackerTests.swift in Sources */,
 				FBFFD1EF09F484B50478DE91 /* WindowActionsTests.swift in Sources */,

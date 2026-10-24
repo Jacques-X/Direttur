@@ -1,0 +1,270 @@
+import XCTest
+import AppKit
+@testable import Conductor
+
+// MARK: - Fakes
+
+private final class FakeWindow: ManagedWindow {
+    let key: String
+    let bundleId: String
+    let pid: pid_t = 1
+    var title: String
+    var frame: CGRect?
+    var isEligible = true
+    private(set) var raiseCount = 0
+
+    init(_ key: String, bundle: String = "com.example.app", title: String = "", frame: CGRect) {
+        self.key = key
+        self.bundleId = bundle
+        self.title = title
+        self.frame = frame
+    }
+
+    func setPosition(_ origin: CGPoint) { frame?.origin = origin }
+    func setFrame(_ newFrame: CGRect) { frame = newFrame }
+    func raise() { raiseCount += 1 }
+    func raiseKeepingFocus() {}
+}
+
+private final class FakeWindowSource: WindowSource {
+    weak var delegate: WindowWatcherDelegate?
+    var excludedBundleIds: Set<String> = []
+    var windows: [FakeWindow] = []
+
+    var allWindows: [ManagedWindow] { windows }
+    func start() -> [ManagedWindow] { windows }
+    func stop() {}
+    func rescan() -> [ManagedWindow] { [] }
+    func window(forKey key: String) -> ManagedWindow? { windows.first { $0.key == key } }
+
+    func open(_ window: FakeWindow) {
+        windows.append(window)
+        delegate?.watcher(self, windowAppeared: window)
+    }
+
+    func close(_ key: String) {
+        windows.removeAll { $0.key == key }
+        delegate?.watcher(self, windowGone: key)
+    }
+}
+
+private final class FakeEnvironment: StripEnvironment {
+    /// One 1000 × 800 display (AX space).
+    static let viewport = CGRect(x: 0, y: 0, width: 1000, height: 800)
+    var focused: String?
+
+    var displayIDs: [String] { ["main"] }
+    func geometry(for displayID: String, config: StripConfig) -> StripLayout.Geometry? {
+        guard displayID == "main" else { return nil }
+        return StripLayout.Geometry(viewport: Self.viewport, padding: CGFloat(config.outerPadding),
+                                    gap: CGFloat(config.gap), screenSlots: config.screenPerWindow)
+    }
+    func displayID(containing rect: CGRect) -> String { "main" }
+    func displayID(at point: CGPoint) -> String? { Self.viewport.contains(point) ? "main" : nil }
+    var mouseLocation: CGPoint { CGPoint(x: 500, y: 400) }
+    var parkingY: CGFloat { 2000 }
+    func focusedWindowKey() -> String? { focused }
+    func focusedWindowKey(pid: pid_t) -> String? { focused }
+    func screen(for displayID: String) -> NSScreen? { nil }
+}
+
+// MARK: - Tests
+
+final class StripControllerTests: XCTestCase {
+
+    private var source: FakeWindowSource!
+    private var environment: FakeEnvironment!
+    private var stateURL: URL!
+    private var controllers: [StripController] = []
+
+    override func setUp() {
+        super.setUp()
+        source = FakeWindowSource()
+        environment = FakeEnvironment()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        stateURL = dir.appendingPathComponent("strip-state.json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+    }
+
+    override func tearDown() {
+        controllers.forEach { $0.stop() }
+        controllers.removeAll()
+        super.tearDown()
+    }
+
+    private func makeController(_ configure: (inout StripConfig) -> Void = { _ in }) -> StripController {
+        var config = StripConfig()
+        config.enabled = true
+        config.overviewGesture = false   // keeps the real trackpad reader off
+        config.swipe.enabled = false
+        configure(&config)
+        let controller = StripController(
+            config: config,
+            persistence: StripPersistence(url: stateURL),
+            windowSource: source,
+            environment: environment,
+            runMarker: nil,
+            animationDuration: 0,
+            restoreTimeout: 60)
+        controllers.append(controller)
+        return controller
+    }
+
+    /// Three 600 × 500 windows, left to right, with `a` focused.
+    private func openThree() -> (FakeWindow, FakeWindow, FakeWindow) {
+        let a = FakeWindow("a", frame: CGRect(x: 10, y: 100, width: 600, height: 500))
+        let b = FakeWindow("b", frame: CGRect(x: 200, y: 100, width: 600, height: 500))
+        let c = FakeWindow("c", frame: CGRect(x: 400, y: 100, width: 600, height: 500))
+        source.windows = [a, b, c]
+        environment.focused = "a"
+        return (a, b, c)
+    }
+
+    func testAdoptsWindowsLeftToRightAndParksTheOnesOutOfView() {
+        let (a, b, c) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["a", "b", "c"])
+        XCTAssertEqual(controller.focusedKey(onDisplay: "main"), "a")
+        // One screen-wide slot per window: `a` is centered on screen, the others are parked below.
+        XCTAssertEqual(a.frame!.midX, 500, accuracy: 1)
+        XCTAssertEqual(a.frame!.width, 600, accuracy: 1)
+        XCTAssertEqual(b.frame!.minY, environment.parkingY)
+        XCTAssertEqual(c.frame!.minY, environment.parkingY)
+    }
+
+    func testFocusRightScrollsToTheNextWindow() {
+        let (a, b, _) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        controller.perform(.focusRight)
+
+        XCTAssertEqual(controller.focusedKey(onDisplay: "main"), "b")
+        XCTAssertEqual(b.raiseCount, 1)
+        XCTAssertEqual(b.frame!.midX, 500, accuracy: 1)
+        XCTAssertEqual(a.frame!.minY, environment.parkingY)
+    }
+
+    func testMoveRightSwapsWindows() {
+        _ = openThree()
+        let controller = makeController()
+        controller.start()
+
+        controller.perform(.moveRight)
+
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["b", "a", "c"])
+    }
+
+    func testClosedWindowLeavesNoStateBehind() {
+        let (_, b, _) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        source.close("b")
+        XCTAssertFalse(controller.isManaged(windowKey: "b"))
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["a", "c"])
+
+        // A new window that reuses the id starts from scratch and joins beside the focused window.
+        b.frame = CGRect(x: 100, y: 100, width: 600, height: 500)
+        source.open(b)
+        XCTAssertTrue(controller.isManaged(windowKey: "b"))
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["a", "b", "c"])
+    }
+
+    func testReleasedWindowLeavesTheStripAndIsNotAdoptedAgain() {
+        _ = openThree()
+        let controller = makeController()
+        controller.start()
+
+        controller.release(windowKey: "a")
+
+        XCTAssertFalse(controller.isManaged(windowKey: "a"))
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["b", "c"])
+    }
+
+    func testStoppingBringsParkedWindowsBackOnScreen() {
+        let (a, b, c) = openThree()
+        let controller = makeController()
+        controller.start()
+        XCTAssertEqual(b.frame!.minY, environment.parkingY)
+
+        controller.stop()
+
+        for window in [a, b, c] {
+            XCTAssertTrue(FakeEnvironment.viewport.intersects(window.frame!), "\(window.key) is still off-screen")
+        }
+    }
+
+    func testUserResizeIsRemembered() {
+        let (a, _, _) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        // Our own moves are ignored for a moment; wait that out, as a real user would.
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        a.frame!.size.width = 400
+        source.delegate?.watcher(source, windowChanged: "a")
+        controller.userInteractionEnded()
+
+        let g = environment.geometry(for: "main", config: controller.config)!
+        let saved = controller.snapshot().displays["main"]!.items.first { $0.key == "a" }!
+        XCTAssertEqual(saved.widthFraction, StripLayout.fraction(forWidth: 400, in: g), accuracy: 0.001)
+    }
+
+    func testSavedLayoutIsRestoredAndPendingWindowsKeepTheirPlace() {
+        _ = openThree()
+        let first = makeController()
+        first.start()
+        first.perform(.moveRight)      // b, a, c
+        first.stop()
+
+        // Next launch: only `c` is open so far.
+        let c = FakeWindow("c", frame: CGRect(x: 0, y: 100, width: 600, height: 500))
+        source = FakeWindowSource()
+        source.windows = [c]
+        environment.focused = "c"
+        let second = makeController()
+        second.start()
+
+        XCTAssertEqual(second.windowKeys(onDisplay: "main"), ["c"])
+        // Saving now must not drop the windows that have not reopened yet.
+        XCTAssertEqual(second.snapshot().displays["main"]!.items.map(\.key), ["b", "a", "c"])
+
+        // When `a` reopens it goes back between b's spot and c.
+        source.open(FakeWindow("a", frame: CGRect(x: 0, y: 100, width: 600, height: 500)))
+        XCTAssertEqual(second.windowKeys(onDisplay: "main"), ["a", "c"])
+        XCTAssertEqual(second.snapshot().displays["main"]!.items.map(\.key), ["b", "a", "c"])
+    }
+
+    func testRestoreInsertionIndex() {
+        XCTAssertEqual(RestorePlan.insertionIndex(forRank: 1, among: [0, 2]), 1)
+        XCTAssertEqual(RestorePlan.insertionIndex(forRank: 0, among: [1, 2]), 0)
+        XCTAssertEqual(RestorePlan.insertionIndex(forRank: 3, among: [0, nil, 2]), 3)
+        XCTAssertNil(RestorePlan.insertionIndex(forRank: 3, among: [nil, nil]))
+    }
+}
+
+final class WindowRescueTests: XCTestCase {
+
+    private let display = CGRect(x: 0, y: 0, width: 1000, height: 800)
+
+    func testWindowsMostlyOffEveryDisplayCountAsOffscreen() {
+        XCTAssertTrue(WindowRescue.isOffscreen(CGRect(x: 0, y: 840, width: 500, height: 400), displays: [display]))
+        XCTAssertTrue(WindowRescue.isOffscreen(CGRect(x: 990, y: 0, width: 500, height: 400), displays: [display]))
+        XCTAssertFalse(WindowRescue.isOffscreen(CGRect(x: 900, y: 700, width: 500, height: 400), displays: [display]))
+        let second = CGRect(x: 1000, y: 0, width: 800, height: 600)
+        XCTAssertFalse(WindowRescue.isOffscreen(CGRect(x: 1200, y: 100, width: 300, height: 300), displays: [display, second]))
+    }
+
+    func testRescueFramesCascadeAndFitTheDisplay() {
+        let first = WindowRescue.rescueFrame(for: CGSize(width: 400, height: 300), index: 0, in: display)
+        let second = WindowRescue.rescueFrame(for: CGSize(width: 400, height: 300), index: 1, in: display)
+        XCTAssertEqual(first.size, CGSize(width: 400, height: 300))
+        XCTAssertEqual(second.minX - first.minX, 30)
+        let huge = WindowRescue.rescueFrame(for: CGSize(width: 5000, height: 5000), index: 0, in: display)
+        XCTAssertTrue(display.contains(huge))
+    }
+}
