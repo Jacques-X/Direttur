@@ -1,0 +1,13 @@
+# macOS
+.DS_Store
+
+# Xcode / build output
+.build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.profraw
+*.xcresult
+
+# Release packaging
+*.dmg

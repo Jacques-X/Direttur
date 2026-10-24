@@ -1,0 +1,67 @@
+name: Conductor
+options:
+  bundleIdPrefix: com.conductor
+  deploymentTarget:
+    macOS: "13.0"
+  xcodeVersion: "15.0"
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MACOSX_DEPLOYMENT_TARGET: "13.0"
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: ""  # Fill in your Apple Developer Team ID
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_IDENTITY: "Apple Development"
+
+targets:
+  Conductor:
+    type: application
+    platform: macOS
+    bundleIdPrefix: com.conductor
+    info:
+      path: Conductor/Resources/Info.plist
+      properties:
+        LSUIElement: true
+        LSMinimumSystemVersion: "13.0"
+        CFBundleName: Conductor
+        CFBundleDisplayName: Conductor
+        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.0.0"
+        NSHumanReadableCopyright: ""
+        NSAppleEventsUsageDescription: "Conductor needs Accessibility access to move and resize windows."
+        NSInputMonitoringUsageDescription: "Conductor needs Input Monitoring access to remap keys and mouse buttons."
+        SUFeedURL: "https://example.com/conductor/appcast.xml"  # Update for Sparkle
+        SUPublicEDKey: ""  # Fill in after running Sparkle's generate_keys
+    entitlements:
+      path: Conductor/Resources/Conductor.entitlements
+    sources:
+      - path: Conductor
+        excludes:
+          - Resources/Info.plist
+          - Resources/Conductor.entitlements
+          - Resources/IconSource
+    settings:
+      base:
+        PRODUCT_NAME: Conductor
+        INFOPLIST_FILE: Conductor/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Conductor/Resources/Conductor.entitlements
+    dependencies:
+      - sdk: Cocoa.framework
+      - sdk: Carbon.framework
+      - sdk: ServiceManagement.framework
+      - sdk: CoreGraphics.framework
+      - sdk: ApplicationServices.framework
+
+  ConductorTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - ConductorTests
+    dependencies:
+      - target: Conductor
+    settings:
+      base:
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Conductor.app/Contents/MacOS/Conductor"
+        BUNDLE_LOADER: "$(TEST_HOST)"

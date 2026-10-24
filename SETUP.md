@@ -1,0 +1,177 @@
+# Conductor — Setup Guide
+
+## Prerequisites
+
+- macOS 13.0 (Ventura) or later
+- Xcode 15+
+- Apple Developer account (free is fine for local builds; paid required for distribution)
+- [xcodegen](https://github.com/yonaskolb/XcodeGen) — generates the `.xcodeproj` from `project.yml`
+
+## First-time setup
+
+```bash
+# 1. Install xcodegen if you don't have it
+brew install xcodegen
+
+# 2. Clone / navigate to the project root
+cd Conductor
+
+# 3. Generate the Xcode project
+xcodegen generate
+
+# 4. Open in Xcode
+open Conductor.xcodeproj
+```
+
+## In Xcode
+
+1. Select the **Conductor** target → **Signing & Capabilities**
+2. Set your **Team** (your Apple Developer account)
+3. Change the **Bundle Identifier** if desired (default: `com.conductor.Conductor`)
+4. Build & Run (⌘R)
+
+## Install in Applications
+
+Xcode keeps development builds in Derived Data. To build, sign, install, and launch
+the local app from `/Applications`, run:
+
+```bash
+./scripts/install.sh
+```
+
+On first launch, Conductor will show the onboarding screen asking for two permissions:
+- **Accessibility** — to move and resize windows
+- **Input Monitoring** — to intercept keyboard and mouse events
+
+Both must be granted in **System Settings → Privacy & Security**.
+If a changed Input Monitoring grant is not reflected immediately, use
+**Relaunch Conductor** on the setup screen or under **Settings → General**.
+
+## Config file
+
+After first launch, the config is written to:
+```
+~/.config/conductor/config.json
+```
+
+You can edit this file directly in any text editor. Conductor reads it on launch. Use
+**Settings → General → Open** to jump to it, then **Validate and Reload** to apply
+external edits without relaunching.
+
+Conductor validates settings before applying them. Invalid files are left untouched
+and settings errors appear in the app. The previous valid configuration is kept in
+`config.json.backup`. **Restore Backup** preserves the current file under a unique
+`config-before-restore-….json` name before restoring it. **Export…** saves a separate
+copy of the settings.
+
+The menu reports whether input processing is active or unavailable. If startup
+fails, use **Retry** in the menu or **Retry Input Processing** under General.
+Keyboard cleaning is available only while input processing is running and shows
+the remaining lock duration. Launch-at-login changes take effect immediately;
+registration errors and required approval appear under General.
+
+Keyboard rules can be edited, duplicated, disabled, and deleted. Rule editors
+validate keys and show overlaps with mouse and window shortcuts. Mouse input
+reassignment asks before replacing an existing mapping. Recording a shortcut
+temporarily bypasses Conductor's remaps.
+
+## Window strip
+
+The **Strip** tab (off by default) puts the windows of each display on one horizontal strip,
+like a scrolling window manager. It works alongside the Windows tab.
+
+**Layout.** By default every window gets its own full-width "screen" on the strip, with no gap
+between neighbours, like swiping between full-screen apps. A window keeps whatever size it has
+when it joins the strip and sits centered in its screen; resize it to anything (width and height).
+Turn off *Give every window its own full-width screen* for the tiled layout with gaps instead.
+New windows join to the right of the focused one. Clicking an app in the Dock (or Cmd-Tab)
+scrolls the strip to it.
+
+Default shortcuts (all ⌃⌘, so they do not clash with the Rectangle-style ones):
+
+| Action | Keys |
+|---|---|
+| Focus left / right | ⌃⌘ ← / → |
+| Move window left / right | ⌃⌘⇧ ← / → |
+| Cycle width (50% → 67% → 100%) | ⌃⌘ R |
+| Center window | ⌃⌘ C |
+| Float / tile window | ⌃⌘ T |
+| Window overview | ⌃⌘ ↑ |
+| Pin window | ⌃⌘ P |
+
+**Rectangle-style shortcuts on a strip window.** Maximize (⌃⌥↩) fills the window's screen and stays on
+the strip; press it again to go back. Larger / smaller / wider / narrower / taller / shorter resize it
+in place, and Center (⌃⌥C) re-centers it. Move left/right/up/down do nothing there. Any other tiling
+shortcut (halves, thirds, corners, next display…) takes the window off the strip; *Float / Tile Window*
+puts it back.
+
+**Scrolling.** Hold **Option** and two-finger scroll, or turn on **Trackpad swipe** (three or four
+fingers). macOS also reacts to those swipes, so switch the matching gesture off or to a different
+finger count in System Settings → Trackpad → More Gestures; the Strip tab warns you about a clash.
+Swipe uses a private Apple framework and turns itself off with a message if a macOS update breaks it.
+
+**Pinning.** *Pin window* (⌃⌘P) takes the focused window off the strip without moving or resizing it.
+Conductor raises it again whenever you move around the strip, so it tries to stay on top while you scroll.
+macOS gives other apps no real "always on top", so a pinned window can still end up covered by the
+active app's windows. You can drag and resize a pinned window freely. Press the shortcut again, use a
+tiling shortcut on it, or close it to unpin. Pins are not remembered after quitting Conductor.
+
+### Window overview (circular)
+
+Swipe up with three fingers (or press ⌃⌘↑) to see the current display's strip windows as one
+circle with live previews; the selected window is at the top.
+
+- Rotate: swipe sideways, scroll, or ← / →. Jump to a window: click it, or press Return / Space.
+- Reorder: drag a window around the ring and drop it (⌘← / ⌘→ moves the selected window).
+- Close: swipe down, press Esc, or click the background.
+- macOS also uses a three-finger swipe up for Mission Control and apps cannot cancel it. Turn it off in
+  System Settings → Trackpad → More Gestures (or switch Conductor to four fingers).
+- Previews need the Screen Recording permission (the first open asks for it; relaunch Conductor after
+  allowing). Without it, app icons are shown instead. Previews of windows scrolled off-screen may fall
+  back to the icon on some macOS versions.
+
+**Saved state.** The layout (order, widths, heights) is saved to `~/.config/conductor/strip-state.json`
+and restored as your apps reopen. Windows scrolled out of view are parked just below the lowest display;
+turning the strip off or quitting Conductor brings them back.
+
+Known limits: fixed-size windows (such as System Settings), dialogs, minimized and full-screen windows
+stay free-floating; only windows on the current Space are managed.
+
+## Menu bar and settings window
+
+The menu bar icon opens a compact menu: status, Overview and Pin Window buttons (when the strip is on),
+Clean Keyboard, Settings and Quit. Modules are switched on and off in Settings, which has tabs along
+the top. Conductor's own window floats above other windows while it is open.
+
+## Importing from existing tools
+
+On first run (after granting permissions), Conductor automatically detects and offers to import from:
+- `~/.config/karabiner/karabiner.json`
+- `~/Library/Application Support/Rectangle/RectangleConfig.json`
+- `~/Library/Application Support/MacMouseFix/config.plist`
+
+## Distribution build
+
+```bash
+# 1. Archive in Xcode → Product → Archive
+
+# 2. Export with Developer ID signing (Xcode Organizer)
+#    Export to .build/Export/ so make-dmg.sh finds it automatically,
+#    or point APP_PATH at wherever you exported Conductor.app.
+
+# 3. Package the exported app into Conductor.dmg
+./scripts/make-dmg.sh
+
+# 4. Notarize + staple in one go (requires stored notarytool credentials —
+#    see the script's header comment for the one-time `store-credentials` setup)
+NOTARIZE=1 APPLE_ID="your@email.com" TEAM_ID="YOUR_TEAM_ID" ./scripts/make-dmg.sh
+```
+
+`make-dmg.sh` also accepts `EXPORT_DIR`, `APP_PATH`, and `DMG_PATH` overrides, and
+uses [create-dmg](https://github.com/create-dmg/create-dmg) for a drag-to-Applications
+layout when it's installed (`brew install create-dmg`), falling back to plain
+`hdiutil` otherwise.
+
+## Project structure
+
+See [build.md](./build.md) for the full architectural plan and module breakdown.
