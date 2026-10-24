@@ -9,6 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
+    # Concurrency mistakes (like assuming which thread code runs on) show up as warnings.
+    SWIFT_STRICT_CONCURRENCY: targeted
     MACOSX_DEPLOYMENT_TARGET: "13.0"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: M6N9VADU7W  # Keep this set: an empty team means ad-hoc signing, which resets macOS permissions on every build
