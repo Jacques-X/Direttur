@@ -16,6 +16,7 @@ enum StripAction: String, Codable, CaseIterable {
     case toggleFloating = "toggle_floating"
     case toggleOverview = "toggle_overview"
     case togglePin = "toggle_pin"
+    case recallPinned = "recall_pinned"
 
     var displayName: String {
         switch self {
@@ -31,6 +32,7 @@ enum StripAction: String, Codable, CaseIterable {
         case .toggleFloating: return "Float / Tile Window"
         case .toggleOverview: return "Window Overview"
         case .togglePin: return "Pin Window to Side"
+        case .recallPinned: return "Show Pinned Window"
         }
     }
 }
@@ -56,11 +58,14 @@ struct StripShortcut: Codable, Identifiable, Equatable {
             .init(action: .toggleFloating, key: "t", modifiers: base),
             .init(action: .toggleOverview, key: "up", modifiers: base),
             .init(action: .togglePin, key: "p", modifiers: base),
+            .init(action: .recallPinned, key: "p", modifiers: base + ["shift"]),
         ]
     }
 
     /// The earlier three-modifier defaults. A saved list that is exactly one of these (never customised)
     /// is replaced by the shorter defaults when the config loads.
+    /// Earlier default lists. A saved list that is exactly one of these (never customised)
+    /// is replaced by the current defaults when the config loads.
     static var legacyDefaultSets: [Set<String>] {
         let base = ["ctrl", "option", "shift"]
         let original: [StripShortcut] = [
@@ -76,7 +81,20 @@ struct StripShortcut: Codable, Identifiable, Equatable {
             .init(action: .toggleOverview, key: "up", modifiers: base),
             .init(action: .togglePin, key: "p", modifiers: base),
         ]
-        return [original, original + extra].map { Set($0.map(\.signature)) }
+        // The ⌃⌘ defaults from before "Show Pinned Window" existed: an untouched list gains it.
+        let ctrlCmd = ["ctrl", "cmd"]
+        let beforeRecall: [StripShortcut] = [
+            .init(action: .focusLeft, key: "left", modifiers: ctrlCmd),
+            .init(action: .focusRight, key: "right", modifiers: ctrlCmd),
+            .init(action: .moveLeft, key: "left", modifiers: ctrlCmd + ["shift"]),
+            .init(action: .moveRight, key: "right", modifiers: ctrlCmd + ["shift"]),
+            .init(action: .cycleWidth, key: "r", modifiers: ctrlCmd),
+            .init(action: .centerWindow, key: "c", modifiers: ctrlCmd),
+            .init(action: .toggleFloating, key: "t", modifiers: ctrlCmd),
+            .init(action: .toggleOverview, key: "up", modifiers: ctrlCmd),
+            .init(action: .togglePin, key: "p", modifiers: ctrlCmd),
+        ]
+        return [original, original + extra, beforeRecall].map { Set($0.map(\.signature)) }
     }
 
     fileprivate var signature: String {

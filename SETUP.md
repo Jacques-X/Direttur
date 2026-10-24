@@ -110,6 +110,7 @@ Default shortcuts (all ⌃⌘, so they do not clash with the Rectangle-style one
 | Float / tile window | ⌃⌘ T |
 | Window overview | ⌃⌘ ↑ |
 | Pin window | ⌃⌘ P |
+| Show pinned window | ⌃⌘⇧ P |
 
 **Rectangle-style shortcuts on a strip window.** Maximize (⌃⌥↩) fills the window's screen and stays on
 the strip; press it again to go back. Larger / smaller / wider / narrower / taller / shorter resize it
@@ -124,8 +125,10 @@ Swipe uses a private Apple framework and turns itself off with a message if a ma
 
 **Pinning.** *Pin window* (⌃⌘P) takes the focused window off the strip without moving or resizing it.
 Conductor raises it again whenever you move around the strip, so it tries to stay on top while you scroll.
-macOS gives other apps no real "always on top", so a pinned window can still end up covered by the
-active app's windows. You can drag and resize a pinned window freely. Press the shortcut again, use a
+macOS keeps the active app's windows above every other app's and lets no other app override that, so
+once the strip lands on another app's window, the pinned window usually ends up behind it.
+*Show pinned window* (⌃⌘⇧P, or **Show Pinned** in the menu) brings it properly to the front; press it
+again to go back to the strip window you were on. With several pinned windows it brings up the newest. You can drag and resize a pinned window freely. Press the shortcut again, use a
 tiling shortcut on it, or close it to unpin. Pins are not remembered after quitting Conductor.
 
 ### Window overview (circular)

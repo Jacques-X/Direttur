@@ -58,6 +58,10 @@ final class StripController: WindowWatcherDelegate {
     /// Windows the user pinned: they leave the strip, stay exactly where they are (same size and
     /// position), and are raised again whenever you move around the strip, so they stay on top.
     private var pinned: [String: ManagedWindow] = [:]
+    /// Pinned window keys, oldest first; "Show Pinned Window" brings up the newest.
+    private var pinOrder: [String] = []
+    /// The strip window to go back to when "Show Pinned Window" is pressed again.
+    private var recallReturnKey: String?
     private var keepOnTopWork: DispatchWorkItem?
 
     private var lastFocusedKey: String?
@@ -194,6 +198,8 @@ final class StripController: WindowWatcherDelegate {
         tracked.removeAll()
         floating.removeAll()
         pinned.removeAll()
+        pinOrder.removeAll()
+        recallReturnKey = nil
         keepOnTopWork?.cancel()
         restorePlan = nil
         interactiveDisplay = nil
@@ -516,6 +522,10 @@ final class StripController: WindowWatcherDelegate {
             togglePin()
             return
         }
+        if action == .recallPinned {
+            recallPinned()
+            return
+        }
         syncFocusFromSystem()
         guard let displayID = activeDisplayID(), var strip = strips[displayID] else { return }
 
@@ -554,7 +564,7 @@ final class StripController: WindowWatcherDelegate {
             toggleFloating()
             return
 
-        case .toggleOverview, .togglePin:
+        case .toggleOverview, .togglePin, .recallPinned:
             return
         }
 
@@ -645,7 +655,7 @@ final class StripController: WindowWatcherDelegate {
     func release(windowKey key: String) {
         if pinned[key] != nil {
             // About to be tiled by hand: it is no longer pinned.
-            pinned[key] = nil
+            forgetPin(key)
             return
         }
         detachToFloating(key)
@@ -664,6 +674,7 @@ final class StripController: WindowWatcherDelegate {
         }
         guard let window = tracked[key]?.window ?? windowSource.window(forKey: key), window.isEligible else { return }
         pinned[key] = window
+        pinOrder.append(key)
         if tracked[key] != nil {
             detachToFloating(key)     // leaves the strip without being moved or resized
         } else {
@@ -675,9 +686,41 @@ final class StripController: WindowWatcherDelegate {
     /// Returns a pinned window to the strip.
     private func unpin(_ key: String) {
         guard let window = pinned[key] else { return }
-        pinned[key] = nil
+        forgetPin(key)
         floating.remove(key)
         adopt(window)
+    }
+
+    private func forgetPin(_ key: String) {
+        pinned[key] = nil
+        pinOrder.removeAll { $0 == key }
+        if pinned.isEmpty { recallReturnKey = nil }
+    }
+
+    /// "Show Pinned Window". macOS keeps the active app's windows above all others, so a pinned
+    /// window ends up behind the strip window you move to. This brings the newest pinned window
+    /// properly to the front by activating it (with any other pinned windows just behind it).
+    /// Pressed while a pinned window is in front, it goes back to the strip window you were on.
+    private func recallPinned() {
+        guard let newest = pinOrder.last, let window = pinned[newest] else { return }
+        let focused = environment.focusedWindowKey()
+
+        if let focused, pinned[focused] != nil {
+            let back = recallReturnKey.flatMap { tracked[$0] != nil ? $0 : nil }
+                ?? activeDisplayID().flatMap { strips[$0]?.focusedKey }
+            recallReturnKey = nil
+            guard let back, let hit = stripContaining(back) else { return }
+            lastFocusedKey = back
+            strips[hit.id]?.focusedKey = back
+            reveal(hit.id)
+            render(hit.id, animated: true)
+            tracked[back]?.window.raise()
+            return
+        }
+
+        if let focused, tracked[focused] != nil { recallReturnKey = focused }
+        for key in pinOrder.dropLast() { pinned[key]?.raiseKeepingFocus() }
+        window.raise()
     }
 
     /// Raises every pinned window above whatever was just brought forward. Debounced, and it does
@@ -740,7 +783,7 @@ final class StripController: WindowWatcherDelegate {
     func watcher(_ watcher: WindowSource, windowGone key: String) {
         overview.close()
         floating.remove(key)
-        pinned[key] = nil
+        forgetPin(key)
         remove(key)
     }
 

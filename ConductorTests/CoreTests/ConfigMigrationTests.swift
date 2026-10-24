@@ -44,6 +44,20 @@ final class ConfigMigrationTests: XCTestCase {
         XCTAssertTrue(config.inputWarnings.contains { $0.contains("pause shortcut") })
     }
 
+    func testUntouchedStripShortcutsGainShowPinnedWindow() throws {
+        var config = ConductorConfig()
+        config.strip.shortcuts = StripShortcut.defaults.filter { $0.action != .recallPinned }
+        let migrated = try roundTrip(config).strip.shortcuts
+        XCTAssertEqual(Set(migrated.map(\.action)), Set(StripShortcut.defaults.map(\.action)))
+        XCTAssertEqual(migrated.first { $0.action == .recallPinned }?.modifiers, ["ctrl", "cmd", "shift"])
+    }
+
+    func testCustomisedStripShortcutsAreLeftAlone() throws {
+        var config = ConductorConfig()
+        config.strip.shortcuts = [.init(action: .focusLeft, key: "h", modifiers: ["ctrl", "cmd"])]
+        XCTAssertEqual(try roundTrip(config).strip.shortcuts, config.strip.shortcuts)
+    }
+
     func testStripShortcutsFromTheOldThreeModifierDefaultsAreMigrated() throws {
         var config = ConductorConfig()
         let base = ["ctrl", "option", "shift"]

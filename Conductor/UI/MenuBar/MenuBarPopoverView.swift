@@ -34,6 +34,7 @@ struct MenuBarPopoverView: View {
                 HStack(spacing: 8) {
                     actionButton("Overview", icon: "circle.hexagongrid") { runStripAction(.toggleOverview) }
                     actionButton("Pin Window", icon: "pin") { runStripAction(.togglePin) }
+                    actionButton("Show Pinned", icon: "pin.fill") { runStripAction(.recallPinned) }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -143,8 +144,12 @@ struct MenuBarPopoverView: View {
 
     private func actionButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: icon)
-                .frame(maxWidth: .infinity)
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                Text(title).font(.caption).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 2)
         }
         .controlSize(.regular)
     }

@@ -239,6 +239,33 @@ final class StripControllerTests: XCTestCase {
         XCTAssertEqual(second.snapshot().displays["main"]!.items.map(\.key), ["b", "a", "c"])
     }
 
+    func testShowPinnedWindowBringsItForwardAndPressingAgainGoesBack() {
+        let (a, b, _) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        controller.perform(.togglePin)               // pins `a`; `b` slides into its place
+        XCTAssertFalse(controller.isManaged(windowKey: "a"))
+        XCTAssertEqual(controller.focusedKey(onDisplay: "main"), "b")
+
+        environment.focused = "b"                    // working in the strip, `a` is covered
+        controller.perform(.recallPinned)
+        XCTAssertEqual(a.raiseCount, 1, "The pinned window is activated, not just raised")
+
+        environment.focused = "a"                    // the pinned window is in front now
+        let before = b.raiseCount
+        controller.perform(.recallPinned)
+        XCTAssertEqual(b.raiseCount, before + 1, "Pressing again returns to the strip window")
+    }
+
+    func testShowPinnedWindowDoesNothingWithoutAPin() {
+        let (a, b, c) = openThree()
+        let controller = makeController()
+        controller.start()
+        controller.perform(.recallPinned)
+        XCTAssertEqual(a.raiseCount + b.raiseCount + c.raiseCount, 0)
+    }
+
     func testRestoreInsertionIndex() {
         XCTAssertEqual(RestorePlan.insertionIndex(forRank: 1, among: [0, 2]), 1)
         XCTAssertEqual(RestorePlan.insertionIndex(forRank: 0, among: [1, 2]), 0)
