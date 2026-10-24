@@ -767,7 +767,7 @@ final class StripController: WindowWatcherDelegate {
     /// reorder it, move it to another display's strip, or adopt its new width.
     func userInteractionEnded() {
         guard isRunning else { return }
-        let keys = tracked.filter { $0.value.touched }.map(\.key)
+        let keys = tracked.filter { $0.value.touched }.map { $0.key }
         guard !keys.isEmpty else { return }
         for key in keys { tracked[key]?.touched = false }
         var dirty: Set<String> = []
