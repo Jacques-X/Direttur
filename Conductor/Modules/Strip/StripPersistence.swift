@@ -126,7 +126,7 @@ final class StripPersistence {
             try encoder.encode(snapshot).write(to: url, options: .atomic)
         } catch {
             // Losing the saved layout is not worth interrupting the user.
-            print("[Strip] Could not save layout: \(error.localizedDescription)")
+            Log.strip.error("Could not save the strip layout: \(error.localizedDescription, privacy: .public)")
         }
     }
 }

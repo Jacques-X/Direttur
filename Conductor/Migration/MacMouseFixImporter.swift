@@ -6,7 +6,7 @@ enum MacMouseFixImporter {
 
     static func run(from url: URL, into config: inout ConductorConfig) {
         guard let dict = NSDictionary(contentsOf: url) as? [String: Any] else {
-            print("[MacMouseFixImporter] Failed to parse \(url.path)")
+            Log.migration.error("Mac Mouse Fix: could not parse \(url.path, privacy: .public)")
             return
         }
 
@@ -20,23 +20,23 @@ enum MacMouseFixImporter {
             }
         }
 
-        // Button mappings
+        // Button mappings. They become gesture mappings (click action), replacing any existing
+        // mapping for the same button. Writing the legacy `button_mappings` list had no effect,
+        // because gesture mappings take precedence whenever there are any (and the defaults have some).
         if let buttonConfig = dict["MFButtonConfig"] as? [[String: Any]] {
-            var mappings: [ButtonMapping] = []
             for entry in buttonConfig {
                 guard
                     let button = entry["button"] as? Int,
                     let actionName = entry["action"] as? String,
                     let action = mmfActionToMouseAction(actionName)
                 else { continue }
-                mappings.append(ButtonMapping(button: button, action: action))
-            }
-            if !mappings.isEmpty {
-                config.mouse.buttonMappings = mappings
+                let mapping = MouseGestureMapping(button: button, clickAction: action)
+                config.mouse.gestureMappings.removeAll { $0.triggerID == mapping.triggerID }
+                config.mouse.gestureMappings.append(mapping)
             }
         }
 
-        print("[MacMouseFixImporter] Import complete.")
+        Log.migration.info("Mac Mouse Fix: import complete.")
     }
 
     // MARK: - Helpers

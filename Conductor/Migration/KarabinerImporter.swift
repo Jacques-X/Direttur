@@ -9,7 +9,7 @@ enum KarabinerImporter {
               let profiles = root["profiles"] as? [[String: Any]],
               let first = profiles.first
         else {
-            print("[KarabinerImporter] Failed to parse \(url.path)")
+            Log.migration.error("Karabiner: could not parse \(url.path, privacy: .public)")
             return ["Karabiner-Elements config could not be parsed."]
         }
 
@@ -52,7 +52,7 @@ enum KarabinerImporter {
             config.keyboard.profiles.append(profile)
         }
 
-        print("[KarabinerImporter] Imported \(profile.simpleRemaps.count) simple remaps, \(profile.complexModifications.count) complex modifications, \(pointingButtonCount) pointing-button triggers.")
+        Log.migration.info("Karabiner: imported \(profile.simpleRemaps.count) simple remaps, \(profile.complexModifications.count) complex modifications, \(pointingButtonCount) pointing-button triggers.")
         return unsupportedCount == 0
             ? []
             : ["Karabiner-Elements: skipped \(unsupportedCount) unsupported manipulators. Conductor supports simple remaps, tap-hold rules, and keyboard-triggered pointing buttons."]

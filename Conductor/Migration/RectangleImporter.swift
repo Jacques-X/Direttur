@@ -10,7 +10,7 @@ enum RectangleImporter {
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let shortcuts = root["shortcuts"] as? [String: [String: Any]]
         else {
-            print("[RectangleImporter] Failed to parse \(url.path)")
+            Log.migration.error("Rectangle: could not parse \(url.path, privacy: .public)")
             return
         }
 
@@ -33,7 +33,7 @@ enum RectangleImporter {
             config.windows.shortcuts = imported
         }
 
-        print("[RectangleImporter] Imported \(imported.count) shortcuts.")
+        Log.migration.info("Rectangle: imported \(imported.count) shortcuts.")
     }
 
     // MARK: - Helpers
