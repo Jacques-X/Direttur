@@ -11,7 +11,7 @@ settings:
     SWIFT_VERSION: "5.9"
     MACOSX_DEPLOYMENT_TARGET: "13.0"
     CODE_SIGN_STYLE: Automatic
-    DEVELOPMENT_TEAM: ""  # Fill in your Apple Developer Team ID
+    DEVELOPMENT_TEAM: M6N9VADU7W  # Keep this set: an empty team means ad-hoc signing, which resets macOS permissions on every build
     ENABLE_HARDENED_RUNTIME: YES
     CODE_SIGN_IDENTITY: "Apple Development"
 
@@ -32,8 +32,6 @@ targets:
         NSHumanReadableCopyright: ""
         NSAppleEventsUsageDescription: "Conductor needs Accessibility access to move and resize windows."
         NSInputMonitoringUsageDescription: "Conductor needs Input Monitoring access to remap keys and mouse buttons."
-        SUFeedURL: "https://example.com/conductor/appcast.xml"  # Update for Sparkle
-        SUPublicEDKey: ""  # Fill in after running Sparkle's generate_keys
     entitlements:
       path: Conductor/Resources/Conductor.entitlements
     sources:

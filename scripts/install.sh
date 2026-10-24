@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DERIVED_DATA_PATH="${DERIVED_DATA_PATH:-/tmp/ConductorDerived}"
 APP_NAME="Conductor.app"
-BUILT_APP="$DERIVED_DATA_PATH/Build/Products/Debug/$APP_NAME"
+CONFIGURATION="${CONFIGURATION:-Release}"
+BUILT_APP="$DERIVED_DATA_PATH/Build/Products/$CONFIGURATION/$APP_NAME"
 INSTALLED_APP="/Applications/$APP_NAME"
 
 if [[ ! -w /Applications ]]; then
@@ -15,7 +16,7 @@ fi
 xcodebuild \
   -project "$ROOT_DIR/Conductor.xcodeproj" \
   -scheme Conductor \
-  -configuration Debug \
+  -configuration "$CONFIGURATION" \
   -derivedDataPath "$DERIVED_DATA_PATH" \
   build
 

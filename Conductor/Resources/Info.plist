@@ -30,9 +30,5 @@
 	<string></string>
 	<key>NSInputMonitoringUsageDescription</key>
 	<string>Conductor needs Input Monitoring access to remap keys and mouse buttons.</string>
-	<key>SUFeedURL</key>
-	<string>https://example.com/conductor/appcast.xml</string>
-	<key>SUPublicEDKey</key>
-	<string></string>
 </dict>
 </plist>
