@@ -11,10 +11,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var stripController: StripController?
     private var stripModule: StripModule?
 
+    /// Longest a single Accessibility request may take before it fails (seconds).
+    private static let accessibilityTimeout: Float = 0.5
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard NSClassFromString("XCTestCase") == nil else { return }
         // Never show in the Dock
         NSApp.setActivationPolicy(.accessory)
+
+        // Bound every Accessibility call. Without this a hung app can block Conductor's main
+        // thread for the system default of about six seconds per call.
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Self.accessibilityTimeout)
 
         // Boot preferences
         _ = PreferencesStore.shared

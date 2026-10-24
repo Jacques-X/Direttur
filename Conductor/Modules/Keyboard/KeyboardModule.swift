@@ -9,7 +9,7 @@ import AppKit
 final class KeyboardModule: EventConsumer {
 
     // `config` and `appSpecificRemappers` are written on the main thread (update) and
-    // read on the event-tap thread (handle). Guarded by `lock`; handle() snapshots both.
+    // read on the input thread (handle). Guarded by `lock`; handle() snapshots both.
     private let lock = NSLock()
     private var config: KeyboardConfig
     private let remapper = KeyRemapper()
@@ -60,6 +60,10 @@ final class KeyboardModule: EventConsumer {
         }
 
         return Unmanaged.passUnretained(event)
+    }
+
+    func inputSuspended() {
+        complexEngine.releaseActiveHolds()
     }
 
     // MARK: - Private

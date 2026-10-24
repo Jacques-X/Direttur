@@ -81,13 +81,29 @@ final class KeyboardCleaningMode: ObservableObject {
 protocol EventConsumer: AnyObject {
     /// Process an event. Return the (possibly modified) event to pass it on,
     /// or nil to suppress it entirely. Modules are called in registration order.
+    /// Called on the input thread.
     func handle(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>?
+
+    /// Input processing is being paused or stopped. Release anything held down on the user's
+    /// behalf (tap-hold modifiers, swallowed key-ups) so no key is left stuck. Called on the input thread.
+    func inputSuspended()
+}
+
+extension EventConsumer {
+    func inputSuspended() {}
+}
+
+extension Notification.Name {
+    /// Posted on the main thread when input processing is paused or resumed. `object` is the new Bool.
+    static let inputPauseChanged = Notification.Name("com.conductor.inputPauseChanged")
 }
 
 // MARK: - EventBus
 
 /// Owns the single CGEventTap for the process and fans events out to registered modules.
-/// Must be started from the main thread after permissions are granted.
+///
+/// The tap runs on `InputThread`, not the main thread, so input never waits for window work.
+/// `start`/`stop`/`setPaused` are called from the main thread; `dispatch` runs on the input thread.
 final class EventBus: ObservableObject {
 
     static let shared = EventBus()
@@ -96,27 +112,45 @@ final class EventBus: ObservableObject {
     // not re-processed. Using field 0x41 which is unused by the system.
     static let syntheticMarkerField = CGEventField(rawValue: 0x41)!
 
-    private var tap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
-    // Protects `consumers`. Written on the main thread; snapshotted on the event tap thread.
+    private let scheduler: InputScheduling
+
+    // Protects `_consumers`. Written on the main thread; snapshotted on the input thread.
     private let consumersLock = NSLock()
     private var _consumers: [EventConsumer] = []
-    @Published private(set) var isRunning = false
-    @Published private(set) var failureMessage: String?
+
+    // Protects everything below it: shared between the main thread and the input thread.
+    private let stateLock = NSLock()
+    private var tap: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
     private var inputRecordingCount = 0
     private var recordedKeysDown: Set<CGKeyCode> = []
+    private var pausedFlag = false
+    private var pauseCombo: HotkeyParser.Combo?
+    private var pauseKeyUpPending: CGKeyCode?
 
-    func beginInputRecording() { inputRecordingCount += 1 }
-    func endInputRecording() { inputRecordingCount = max(0, inputRecordingCount - 1) }
+    /// Main thread only.
+    @Published private(set) var isRunning = false
+    /// Main thread only.
+    @Published private(set) var failureMessage: String?
+    /// Main thread only. While paused every event passes through untouched, except the pause shortcut.
+    @Published private(set) var isPaused = false
+
+    /// Thread-safe read of the pause state (for code that is not on the main thread or must not wait for it).
+    var isPausedNow: Bool { stateLock.withLock { pausedFlag } }
+
+    private init(scheduler: InputScheduling = InputThread.shared) {
+        self.scheduler = scheduler
+    }
+
+    func beginInputRecording() { stateLock.withLock { inputRecordingCount += 1 } }
+    func endInputRecording() { stateLock.withLock { inputRecordingCount = max(0, inputRecordingCount - 1) } }
 
     func replaceConsumers(_ consumers: [EventConsumer]) {
         consumersLock.withLock { _consumers = consumers }
     }
 
-    /// Read-only access for tests/debugging — always accessed on main thread only.
-    var consumers: [EventConsumer] { _consumers }
-
-    private init() {}
+    /// Read-only access for tests/debugging.
+    var consumers: [EventConsumer] { consumersLock.withLock { _consumers } }
 
     // MARK: - Lifecycle
 
@@ -142,6 +176,7 @@ final class EventBus: ObservableObject {
         consumersLock.withLock { _consumers.append(consumer) }
     }
 
+    /// Main thread.
     func start() {
         guard !isRunning else { return }
         failureMessage = nil
@@ -160,7 +195,7 @@ final class EventBus: ObservableObject {
 
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
 
-        tap = CGEvent.tapCreate(
+        let created = CGEvent.tapCreate(
             tap: .cghidEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
@@ -173,44 +208,94 @@ final class EventBus: ObservableObject {
             userInfo: selfPtr
         )
 
-        guard let tap else {
+        guard let created, let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, created, 0) else {
             failureMessage = "Input processing could not start. Check permissions and retry."
             KeyboardCleaningMode.shared.stop()
             NotificationCenter.default.post(name: .eventTapFailed, object: nil)
+            Log.input.error("Could not create the event tap.")
             return
         }
 
-        runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
+        stateLock.withLock {
+            tap = created
+            runLoopSource = source
+        }
+        // CFRunLoopAddSource is safe to call on another thread's run loop.
+        let loop = InputThread.shared.runLoop
+        CFRunLoopAddSource(loop, source, .commonModes)
+        CGEvent.tapEnable(tap: created, enable: true)
+        CFRunLoopWakeUp(loop)
         isRunning = true
-        print("[EventBus] Started.")
+        Log.input.info("Event tap started on the input thread.")
     }
 
+    /// Main thread.
     func stop() {
-        guard isRunning, let tap else { return }
-        CGEvent.tapEnable(tap: tap, enable: false)
-        if let src = runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
+        let (oldTap, oldSource) = stateLock.withLock { () -> (CFMachPort?, CFRunLoopSource?) in
+            let pair = (tap, runLoopSource)
+            tap = nil
+            runLoopSource = nil
+            return pair
         }
-        CFMachPortInvalidate(tap)
+        guard isRunning || oldTap != nil else { return }
+        if let oldTap { CGEvent.tapEnable(tap: oldTap, enable: false) }
+        if let oldSource { CFRunLoopRemoveSource(InputThread.shared.runLoop, oldSource, .commonModes) }
+        if let oldTap { CFMachPortInvalidate(oldTap) }
         KeyboardCleaningMode.shared.stop()
-        self.tap = nil
-        runLoopSource = nil
+        suspendConsumers()
         isRunning = false
-        print("[EventBus] Stopped.")
+        Log.input.info("Event tap stopped.")
+    }
+
+    // MARK: - Pause
+
+    /// Pauses or resumes all input processing (remaps, shortcuts, mouse actions). Any thread.
+    func setPaused(_ paused: Bool) {
+        let changed = stateLock.withLock { () -> Bool in
+            guard pausedFlag != paused else { return false }
+            pausedFlag = paused
+            return true
+        }
+        guard changed else { return }
+        if paused { suspendConsumers() }
+        Log.input.info("Input processing \(paused ? "paused" : "resumed", privacy: .public).")
+        let publish = { [weak self] in
+            self?.isPaused = paused
+            NotificationCenter.default.post(name: .inputPauseChanged, object: paused)
+        }
+        if Thread.isMainThread { publish() } else { DispatchQueue.main.async(execute: publish) }
+    }
+
+    func togglePaused() { setPaused(!isPausedNow) }
+
+    /// The shortcut that pauses and resumes Conductor. It keeps working while paused.
+    func setPauseShortcut(_ combo: HotkeyParser.Combo?) {
+        stateLock.withLock { pauseCombo = combo }
+    }
+
+    private func suspendConsumers() {
+        let snapshot = consumers
+        scheduler.perform {
+            for consumer in snapshot { consumer.inputSuspended() }
+        }
     }
 
     // MARK: - Dispatch
 
+    /// Input thread (tests call it directly on the main thread).
     func dispatch(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
-        // Re-enable tap if the OS disabled it due to timeout
+        // Re-enable the tap if macOS switched it off.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap {
+            if let tap = stateLock.withLock({ self.tap }) {
                 CGEvent.tapEnable(tap: tap, enable: true)
-                if !CGEvent.tapIsEnabled(tap: tap) {
-                    stop()
-                    failureMessage = "Input processing stopped. Check permissions and retry."
+                if CGEvent.tapIsEnabled(tap: tap) {
+                    Log.input.notice("Event tap was disabled by macOS (\(type == .tapDisabledByTimeout ? "timeout" : "user input", privacy: .public)); re-enabled.")
+                } else {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.stop()
+                        self.failureMessage = "Input processing stopped. Check permissions and retry."
+                    }
                 }
             }
             return nil
@@ -226,16 +311,20 @@ final class EventBus: ObservableObject {
         }
 
         let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
-        if type == .keyUp, recordedKeysDown.remove(keyCode) != nil {
-            return Unmanaged.passUnretained(event)
+        let bypassForRecording: Bool = stateLock.withLock {
+            if type == .keyUp, recordedKeysDown.remove(keyCode) != nil { return true }
+            if inputRecordingCount > 0 {
+                if type == .keyDown { recordedKeysDown.insert(keyCode) }
+                return true
+            }
+            return false
         }
-        if inputRecordingCount > 0 {
-            if type == .keyDown { recordedKeysDown.insert(keyCode) }
-            return Unmanaged.passUnretained(event)
-        }
+        if bypassForRecording { return Unmanaged.passUnretained(event) }
 
-        // Snapshot the consumers array under the lock so we don't race with register()
-        // which may be called on the main thread concurrently.
+        if handlePauseShortcut(type: type, event: event, keyCode: keyCode) { return nil }
+        if isPausedNow { return Unmanaged.passUnretained(event) }
+
+        // Snapshot the consumers so a concurrent replaceConsumers() can't race us.
         let snapshot = consumersLock.withLock { _consumers }
 
         // Fan out to consumers in order; stop chain if one suppresses the event
@@ -248,6 +337,29 @@ final class EventBus: ObservableObject {
 
         guard let final = current else { return nil }
         return Unmanaged.passUnretained(final)
+    }
+
+    /// Returns true when the event was the pause shortcut (or its key-up) and has been consumed.
+    private func handlePauseShortcut(type: CGEventType, event: CGEvent, keyCode: CGKeyCode) -> Bool {
+        switch type {
+        case .keyDown:
+            let matched: Bool = stateLock.withLock {
+                guard let combo = pauseCombo, combo.matches(event: event) else { return false }
+                pauseKeyUpPending = keyCode
+                return true
+            }
+            guard matched else { return false }
+            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { togglePaused() }
+            return true
+        case .keyUp:
+            return stateLock.withLock {
+                guard pauseKeyUpPending == keyCode else { return false }
+                pauseKeyUpPending = nil
+                return true
+            }
+        default:
+            return false
+        }
     }
 
     // MARK: - Synthetic event injection helpers

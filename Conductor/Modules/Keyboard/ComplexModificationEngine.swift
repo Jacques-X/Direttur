@@ -2,23 +2,67 @@ import CoreGraphics
 import Foundation
 
 /// Handles stateful complex modifications: tap-vs-hold and key sequences.
+///
+/// Threading: `handle` runs on the input thread, and so do the hold timers and state resets
+/// (they go through `scheduler`), so the tap-hold state machine is only ever touched from one
+/// thread. Only `update(rules:)` is called from the main thread.
 final class ComplexModificationEngine {
 
+    /// Sends a synthetic key event. With a proxy (inside the tap callback) it is delivered right
+    /// after the current event; without one it is posted to the HID tap.
+    typealias KeyInjector = (_ keyCode: CGKeyCode, _ flags: CGEventFlags, _ isDown: Bool, _ proxy: CGEventTapProxy?) -> Void
+
+    static let defaultInjector: KeyInjector = { keyCode, flags, isDown, proxy in
+        if let proxy {
+            EventBus.inject(keyCode: keyCode, flags: flags, isDown: isDown, proxy: proxy)
+        } else {
+            EventBus.inject(keyCode: keyCode, flags: flags, isDown: isDown)
+        }
+    }
+
     // `rules` is written from the main thread (update(rules:)) and read from the
-    // event-tap thread (handle(...)). Guarded by `rulesLock`; handle() takes a snapshot.
+    // input thread (handle(...)). Guarded by `rulesLock`; handle() takes a snapshot.
     private let rulesLock = NSLock()
     private var _rules: [ComplexModification] = []
 
-    private var stateStore = ModificationStateStore()
-    // Tap-thread only.
+    private let stateStore = ModificationStateStore()
+    // Input-thread only.
     private var recentKeys: [(combo: HotkeyParser.Combo, at: Date)] = []
 
+    private let scheduler: InputScheduling
+    private let inject: KeyInjector
+
+    init(scheduler: InputScheduling = InputThread.shared, inject: @escaping KeyInjector = ComplexModificationEngine.defaultInjector) {
+        self.scheduler = scheduler
+        self.inject = inject
+    }
+
     func update(rules: [ComplexModification]) {
-        rulesLock.withLock {
+        let previous = rulesLock.withLock { () -> [ComplexModification] in
+            let old = _rules
             _rules = rules.filter { $0.enabled }
+            return old
         }
-        // Reset state for rules that were removed
-        stateStore = ModificationStateStore()
+        // A rule that was removed or changed must not leave its hold modifier stuck down.
+        scheduler.perform { [weak self] in
+            self?.releaseActiveHolds(rules: previous)
+            self?.recentKeys.removeAll()
+        }
+    }
+
+    /// Releases every hold modifier that is currently down and forgets pending decisions.
+    /// Input thread. Used when rules change and when input processing is paused or stopped.
+    func releaseActiveHolds() {
+        releaseActiveHolds(rules: rulesLock.withLock { _rules })
+    }
+
+    private func releaseActiveHolds(rules: [ComplexModification]) {
+        for rule in rules where rule.type == .tapHold {
+            if case .holdActive = stateStore.state(for: rule.id).phase, let hold = rule.hold {
+                inject(hold.keyCode, [], false, nil)
+            }
+        }
+        stateStore.resetAll()
     }
 
     // MARK: - Main entry point
@@ -76,7 +120,7 @@ final class ComplexModificationEngine {
                 // up below — injected events are delivered AFTER the current one, so
                 // injection alone would leave the deciding keystroke unmodified.
                 if let hold = rule.hold {
-                    EventBus.inject(keyCode: hold.keyCode, flags: hold.cgFlags, isDown: true, proxy: proxy)
+                    inject(hold.keyCode, hold.cgFlags, true, proxy)
                 }
             }
         }
@@ -122,13 +166,13 @@ final class ComplexModificationEngine {
                 if elapsed < threshold && !state.otherKeyPressedWhilePending {
                     // Emit tap action (proxy still valid — we're inside the callback)
                     if let tap = rule.tap {
-                        EventBus.inject(keyCode: tap.keyCode, flags: tap.cgFlags, isDown: true, proxy: proxy)
-                        EventBus.inject(keyCode: tap.keyCode, flags: tap.cgFlags, isDown: false, proxy: proxy)
+                        inject(tap.keyCode, tap.cgFlags, true, proxy)
+                        inject(tap.keyCode, tap.cgFlags, false, proxy)
                     }
                 } else {
                     // Tap threshold exceeded — emit hold key-up
                     if let hold = rule.hold {
-                        EventBus.inject(keyCode: hold.keyCode, flags: [], isDown: false, proxy: proxy)
+                        inject(hold.keyCode, [], false, proxy)
                     }
                 }
                 state.phase = .idle
@@ -138,7 +182,7 @@ final class ComplexModificationEngine {
             case .holdActive:
                 // Was acting as a hold modifier — emit key-up for hold key
                 if let hold = rule.hold {
-                    EventBus.inject(keyCode: hold.keyCode, flags: [], isDown: false, proxy: proxy)
+                    inject(hold.keyCode, [], false, proxy)
                 }
                 state.phase = .idle
                 stateStore.setState(state, for: rule.id)
@@ -181,14 +225,14 @@ final class ComplexModificationEngine {
             let elapsed = Date().timeIntervalSince(downAt) * 1000
             if elapsed < Double(rule.tapThresholdMs), !state.otherKeyPressedWhilePending, let tap = rule.tap {
                 // Still inside the callback — proxy is valid
-                EventBus.inject(keyCode: tap.keyCode, flags: tap.cgFlags, isDown: true, proxy: proxy)
-                EventBus.inject(keyCode: tap.keyCode, flags: tap.cgFlags, isDown: false, proxy: proxy)
+                inject(tap.keyCode, tap.cgFlags, true, proxy)
+                inject(tap.keyCode, tap.cgFlags, false, proxy)
             } else if let hold = rule.hold {
-                EventBus.inject(keyCode: hold.keyCode, flags: [], isDown: false, proxy: proxy)
+                inject(hold.keyCode, [], false, proxy)
             }
         case .holdActive:
             if let hold = rule.hold {
-                EventBus.inject(keyCode: hold.keyCode, flags: [], isDown: false, proxy: proxy)
+                inject(hold.keyCode, [], false, proxy)
             }
         case .idle:
             return nil
@@ -217,12 +261,12 @@ final class ComplexModificationEngine {
             // emitting the output. E.g. "j,k → esc": the "j" was typed; remove it.
             let backspace = KeyCodes.code(for: "delete_or_backspace") ?? 51
             for _ in 0..<(sequence.count - 1) {
-                EventBus.inject(keyCode: backspace, flags: [], isDown: true, proxy: proxy)
-                EventBus.inject(keyCode: backspace, flags: [], isDown: false, proxy: proxy)
+                inject(backspace, [], true, proxy)
+                inject(backspace, [], false, proxy)
             }
             if let output = rule.tap {
-                EventBus.inject(keyCode: output.keyCode, flags: output.cgFlags, isDown: true, proxy: proxy)
-                EventBus.inject(keyCode: output.keyCode, flags: output.cgFlags, isDown: false, proxy: proxy)
+                inject(output.keyCode, output.cgFlags, true, proxy)
+                inject(output.keyCode, output.cgFlags, false, proxy)
             }
             recentKeys.removeAll()
             return true
@@ -276,8 +320,9 @@ final class ComplexModificationEngine {
 
         // NOTE: We must NOT capture `proxy` here — it is only valid for the duration of the
         // tap callback that is currently executing. After this function returns the proxy is
-        // invalid. Use the proxy-free EventBus.inject overload (posts to .cghidEventTap) instead.
-        DispatchQueue.main.asyncAfter(deadline: .now() + threshold) { [weak self] in
+        // invalid, so the timer injects without one (posted to .cghidEventTap).
+        // The timer runs on the input thread, like handle(), so the two never race.
+        scheduler.schedule(after: threshold) { [weak self] in
             guard let self else { return }
             var state = self.stateStore.state(for: ruleId)
             if case .pendingDecision(let downAt) = state.phase,
@@ -288,9 +333,9 @@ final class ComplexModificationEngine {
                 // earlier press of the same key (state was reset to idle and re-entered).
                 state.phase = .holdActive
                 self.stateStore.setState(state, for: ruleId)
-                // Emit hold key-down via the proxy-free path (safe from main queue)
+                // Emit hold key-down via the proxy-free path.
                 if let hold = holdKey {
-                    EventBus.inject(keyCode: hold.keyCode, flags: hold.cgFlags, isDown: true)
+                    self.inject(hold.keyCode, hold.cgFlags, true, nil)
                 }
             }
         }

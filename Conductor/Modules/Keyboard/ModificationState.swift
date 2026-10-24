@@ -18,7 +18,7 @@ struct TapHoldState {
 }
 
 /// Tracks state for all active complex modifications.
-/// Thread-safe: accessed from both the CGEventTap callback thread and the main queue timer.
+/// Thread-safe, although the engine only uses it from the input thread.
 final class ModificationStateStore {
 
     // Keyed by the modification rule ID
@@ -35,5 +35,9 @@ final class ModificationStateStore {
 
     func reset(for id: String) {
         lock.withLock { tapHoldStates[id] = TapHoldState() }
+    }
+
+    func resetAll() {
+        lock.withLock { tapHoldStates.removeAll() }
     }
 }

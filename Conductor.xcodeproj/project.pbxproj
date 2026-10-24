@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		99905E4D02C286F1CB4586FC /* InputThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED09DD3AD27612DB7430446A /* InputThread.swift */; };
+		D1DCA8E144C14ADB8632E411 /* Log.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01320D4009163EC118FAE5CA /* Log.swift */; };
 		0AF844039749F238EE2DDB11 /* RectangleImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37F25C6D42D3C5CF95F88CF3 /* RectangleImporter.swift */; };
 		12E91DDDBBE75EA80EF662E7 /* MenuBarPopoverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FBAEF33866DF25A937F1707 /* MenuBarPopoverView.swift */; };
 		130FC9C39CFDD565C2A29914 /* ApplicationServices.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C5C3A3549FFF66D561C7348D /* ApplicationServices.framework */; };
@@ -91,6 +93,8 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		ED09DD3AD27612DB7430446A /* InputThread.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputThread.swift; sourceTree = "<group>"; };
+		01320D4009163EC118FAE5CA /* Log.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Log.swift; sourceTree = "<group>"; };
 		04B76C58B86A3FD65C1ECC55 /* StripModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StripModelTests.swift; sourceTree = "<group>"; };
 		075760D52EF71E0812418B7D /* OverviewThumbnails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverviewThumbnails.swift; sourceTree = "<group>"; };
 		097098E6C2998BBCDC6DEB61 /* AppWindowProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppWindowProxy.swift; sourceTree = "<group>"; };
@@ -283,6 +287,8 @@
 				B915E9EF65A308D525A12DDA /* KeyCodes.swift */,
 				B0BE25082E9A913631177CC2 /* PermissionsManager.swift */,
 				C288F999C5CF908C33C9EFFD /* PreferencesStore.swift */,
+				01320D4009163EC118FAE5CA /* Log.swift */,
+				ED09DD3AD27612DB7430446A /* InputThread.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -541,6 +547,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				B6A9AE396749BFB75372BC0D /* AppDelegate.swift in Sources */,
+				99905E4D02C286F1CB4586FC /* InputThread.swift in Sources */,
+				D1DCA8E144C14ADB8632E411 /* Log.swift in Sources */,
 				8A83F2CD3F89C0298621B739 /* AppFilter.swift in Sources */,
 				DA5EE7FB776BF12BCB977182 /* AppWindowProxy.swift in Sources */,
 				99F7C0430ED27F02AF396ECC /* ButtonMapper.swift in Sources */,
