@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		44901579820FEBC5AFC1C6C0 /* WindowRescue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5DFC860466AB30132C12566 /* WindowRescue.swift */; };
 		99905E4D02C286F1CB4586FC /* InputThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED09DD3AD27612DB7430446A /* InputThread.swift */; };
 		D1DCA8E144C14ADB8632E411 /* Log.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01320D4009163EC118FAE5CA /* Log.swift */; };
 		0AF844039749F238EE2DDB11 /* RectangleImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37F25C6D42D3C5CF95F88CF3 /* RectangleImporter.swift */; };
@@ -93,6 +94,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		A5DFC860466AB30132C12566 /* WindowRescue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowRescue.swift; sourceTree = "<group>"; };
 		ED09DD3AD27612DB7430446A /* InputThread.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputThread.swift; sourceTree = "<group>"; };
 		01320D4009163EC118FAE5CA /* Log.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Log.swift; sourceTree = "<group>"; };
 		04B76C58B86A3FD65C1ECC55 /* StripModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StripModelTests.swift; sourceTree = "<group>"; };
@@ -346,6 +348,7 @@
 				1FDD6CB20CC26FBB3823E7AD /* WindowWatcher.swift */,
 				F5248DE5EF9207BE7DF304A2 /* Overview */,
 				67BE37EAF76A0740E5CE7D7F /* Swipe */,
+				A5DFC860466AB30132C12566 /* WindowRescue.swift */,
 			);
 			path = Strip;
 			sourceTree = "<group>";
@@ -547,6 +550,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B6A9AE396749BFB75372BC0D /* AppDelegate.swift in Sources */,
+				44901579820FEBC5AFC1C6C0 /* WindowRescue.swift in Sources */,
 				99905E4D02C286F1CB4586FC /* InputThread.swift in Sources */,
 				D1DCA8E144C14ADB8632E411 /* Log.swift in Sources */,
 				8A83F2CD3F89C0298621B739 /* AppFilter.swift in Sources */,

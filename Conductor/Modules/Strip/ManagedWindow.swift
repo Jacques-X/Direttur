@@ -54,12 +54,18 @@ final class AXManagedWindow: ManagedWindow {
 
     var frame: CGRect? { mover.getFrame(of: element) }
 
-    var isEligible: Bool {
+    /// A normal document window that is on screen (not minimized, not full screen).
+    var isStandardWindow: Bool {
         guard string(kAXRoleAttribute) == kAXWindowRole,
               string(kAXSubroleAttribute) == kAXStandardWindowSubrole
         else { return false }
         if bool(kAXMinimizedAttribute) == true { return false }
         if bool("AXFullScreen") == true { return false }
+        return true
+    }
+
+    var isEligible: Bool {
+        guard isStandardWindow else { return false }
         // Fixed-size windows (e.g. System Settings) cannot be tiled, so they stay free-floating.
         var settable: DarwinBoolean = false
         guard AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &settable) == .success,

@@ -66,6 +66,8 @@ final class StripController: WindowWatcherDelegate {
     func start() {
         guard !isRunning else { return }
         isRunning = true
+        // If Conductor dies while windows are parked off-screen, the next launch sees this and rescues them.
+        WindowRescue.markRunning()
         windowWatcher.excludedBundleIds = Set(config.excludedBundleIds)
         windowWatcher.delegate = self
         restorePlan = persistence.load().map { RestorePlan(snapshot: $0) }
@@ -144,6 +146,7 @@ final class StripController: WindowWatcherDelegate {
 
         // Windows parked off-screen would otherwise be lost, so bring everything back.
         rescueAllWindows()
+        WindowRescue.clearMarker()
 
         windowWatcher.stop()
         windowWatcher.delegate = nil

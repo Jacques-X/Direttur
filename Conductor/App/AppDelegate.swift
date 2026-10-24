@@ -93,6 +93,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mouseModule = mouse
         windowModule = windows
 
+        // Windows the strip parked off-screen are stranded if Conductor crashed or was force-quit.
+        if WindowRescue.previousSessionEndedUncleanly {
+            Log.strip.notice("The strip did not shut down cleanly last time; gathering off-screen windows.")
+            WindowRescue.gatherOffscreenWindows()
+            WindowRescue.clearMarker()
+        }
+
         // Strip: the controller owns the windows; the module feeds it hotkeys and scrolls.
         stripController?.stop()
         let strip = StripController(config: prefs.config.strip)
