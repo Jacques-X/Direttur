@@ -19,16 +19,15 @@ enum WindowRescue {
         FileManager.default.fileExists(atPath: markerURL.path)
     }
 
-    static func markRunning() {
-        let url = markerURL
+    static func markRunning(at url: URL = markerURL) {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if !FileManager.default.createFile(atPath: url.path, contents: Data()) {
             Log.strip.error("Could not write the strip-running marker.")
         }
     }
 
-    static func clearMarker() {
-        try? FileManager.default.removeItem(at: markerURL)
+    static func clearMarker(at url: URL = markerURL) {
+        try? FileManager.default.removeItem(at: url)
     }
 
     /// A window counts as off-screen when less than 40 × 40 points of it overlap any display.

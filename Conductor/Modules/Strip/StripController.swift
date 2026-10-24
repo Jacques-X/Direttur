@@ -4,6 +4,9 @@ import QuartzCore
 
 /// Owns the strips (one per display) and keeps real windows in step with them.
 /// Main thread only, like `WindowModule`'s Accessibility work.
+///
+/// Windows, displays and focus come from `WindowSource` and `StripEnvironment`, so the controller
+/// can be driven by fakes in tests.
 final class StripController: WindowWatcherDelegate {
 
     /// The running controller, so `WindowModule` can hand windows over to / take them from the strip.
@@ -11,54 +14,95 @@ final class StripController: WindowWatcherDelegate {
 
     private(set) var config: StripConfig
 
-    private let windowWatcher = WindowWatcher()
+    private let windowSource: WindowSource
+    private let environment: StripEnvironment
     private let persistence: StripPersistence
+    /// Marker file kept while running (see `WindowRescue`); nil disables it (tests).
+    private let runMarker: URL?
+    private let animationDuration: TimeInterval
+    private let restoreTimeout: TimeInterval
     private let swipe = SwipeReader()
     private var animators: [String: StripAnimator] = [:]
 
-    private var isRunning = false
+    private(set) var isRunning = false
     private var strips: [String: Strip] = [:]
     /// Scroll offset currently on screen (can lag behind `Strip.offset` during animation).
     private var rendered: [String: CGFloat] = [:]
-    private var windows: [String: ManagedWindow] = [:]
+
+    /// Everything the controller tracks about one window on a strip. Taking a window off the strip
+    /// is a single `tracked[key] = nil`, so no per-window cache can be left behind.
+    private struct Tracked {
+        let window: ManagedWindow
+        /// Size last applied; layout passes only resize when the target differs.
+        var appliedSize: CGSize?
+        /// Origin last applied; avoids redundant moves during animations.
+        var lastPlaced: CGPoint?
+        /// Scrolled out of view and parked below the lowest display.
+        var parked = false
+        /// Our own moves also trigger Accessibility notifications; ignore them until this time.
+        var suppressUntil: CFTimeInterval = 0
+        /// The user may have dragged or resized it; resolved when the mouse button is released.
+        var touched = false
+        /// Position in the saved layout this window was restored into.
+        var restoreRank: Int?
+        /// Width and height before "maximize" gave it a screen of its own.
+        var preOwnScreenFraction: Double?
+        var preOwnScreenHeight: Double?
+
+        init(_ window: ManagedWindow) { self.window = window }
+    }
+    private var tracked: [String: Tracked] = [:]
+
+    /// Windows the user took off the strip (float, tiling shortcuts). They are not adopted again.
     private var floating: Set<String> = []
-    private var appliedSize: [String: CGSize] = [:]
-    private var lastPlaced: [String: CGPoint] = [:]
-    private var parked: Set<String> = []
-    /// Moves we make ourselves also trigger Accessibility notifications; ignore them until this time.
-    private var suppressUntil: [String: CFTimeInterval] = [:]
-    /// Windows the user may have dragged or resized; resolved when the mouse button is released.
-    private var touched: Set<String> = []
-    private var lastFocusedKey: String?
-    private var ignoreFocusRevealUntil: CFTimeInterval = 0
-    private var preOwnScreenFraction: [String: Double] = [:]
-    private let overview = OverviewController()
-    private let thumbnails = OverviewThumbnails()
-    private var overviewDisplay: String?
     /// Windows the user pinned: they leave the strip, stay exactly where they are (same size and
     /// position), and are raised again whenever you move around the strip, so they stay on top.
     private var pinned: [String: ManagedWindow] = [:]
     private var keepOnTopWork: DispatchWorkItem?
-    private var preOwnScreenHeight: [String: Double?] = [:]
+
+    private var lastFocusedKey: String?
+    private var ignoreFocusRevealUntil: CFTimeInterval = 0
+    private let overview = OverviewController()
+    private let thumbnails = OverviewThumbnails()
+    private var overviewDisplay: String?
 
     private var restorePlan: RestorePlan?
-    private var restoreRank: [String: Int] = [:]
 
     private var interactiveDisplay: String?
     private var settleWork: DispatchWorkItem?
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
 
-    init(config: StripConfig, persistence: StripPersistence = StripPersistence()) {
+    init(config: StripConfig,
+         persistence: StripPersistence = StripPersistence(),
+         windowSource: WindowSource = WindowWatcher(),
+         environment: StripEnvironment = SystemStripEnvironment(),
+         runMarker: URL? = WindowRescue.markerURL,
+         animationDuration: TimeInterval = 0.28,
+         restoreTimeout: TimeInterval = 120) {
         self.config = config
         self.persistence = persistence
+        self.windowSource = windowSource
+        self.environment = environment
+        self.runMarker = runMarker
+        self.animationDuration = animationDuration
+        self.restoreTimeout = restoreTimeout
     }
 
-    // MARK: - Status (for the settings screen)
+    // MARK: - Status (for the settings screen and other modules)
 
     var swipeFailure: String? { swipe.failureReason }
 
     func isManaged(windowKey key: String) -> Bool {
-        windows[key] != nil
+        tracked[key] != nil
+    }
+
+    /// Keys of the windows on a display's strip, in order (tests and debugging).
+    func windowKeys(onDisplay displayID: String) -> [String] {
+        strips[displayID]?.items.map(\.key) ?? []
+    }
+
+    func focusedKey(onDisplay displayID: String) -> String? {
+        strips[displayID]?.focusedKey
     }
 
     // MARK: - Lifecycle
@@ -67,15 +111,15 @@ final class StripController: WindowWatcherDelegate {
         guard !isRunning else { return }
         isRunning = true
         // If Conductor dies while windows are parked off-screen, the next launch sees this and rescues them.
-        WindowRescue.markRunning()
-        windowWatcher.excludedBundleIds = Set(config.excludedBundleIds)
-        windowWatcher.delegate = self
+        if let runMarker { WindowRescue.markRunning(at: runMarker) }
+        windowSource.excludedBundleIds = Set(config.excludedBundleIds)
+        windowSource.delegate = self
         restorePlan = persistence.load().map { RestorePlan(snapshot: $0) }
 
-        adoptInitial(windowWatcher.start())
+        adoptInitial(windowSource.start())
 
         // Saved windows whose apps never reappear are forgotten after a while.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + restoreTimeout) { [weak self] in
             self?.restorePlan = nil
         }
 
@@ -100,24 +144,19 @@ final class StripController: WindowWatcherDelegate {
         overview.onReorder = { [weak self] keys in self?.overviewReordered(keys) }
         overview.onClose = { [weak self] in self?.overviewDisplay = nil }
 
-
         updateSwipe()
     }
 
     private func appActivated(_ app: NSRunningApplication) {
         guard isRunning, interactiveDisplay == nil else { return }
         keepPinnedOnTop()
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        var ref: CFTypeRef?
         var key: String?
-        if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &ref) == .success,
-           let value = ref, CFGetTypeID(value) == AXUIElementGetTypeID() {
-            let candidate = WindowMover.shared.windowIdentifier(of: value as! AXUIElement)
-            if windows[candidate] != nil { key = candidate }
+        if let candidate = environment.focusedWindowKey(pid: app.processIdentifier), tracked[candidate] != nil {
+            key = candidate
         }
         if key == nil, let bundle = app.bundleIdentifier {
             // No usable focused window (it may be parked off-screen): use the app's last or first strip window.
-            let mine = strips.values.flatMap(\.items).filter { $0.bundleId == bundle && windows[$0.key] != nil }
+            let mine = strips.values.flatMap(\.items).filter { $0.bundleId == bundle && tracked[$0.key] != nil }
             key = mine.first(where: { $0.key == lastFocusedKey })?.key ?? mine.first?.key
         }
         guard let key, let hit = stripContaining(key) else { return }
@@ -125,7 +164,7 @@ final class StripController: WindowWatcherDelegate {
         strips[hit.id]?.focusedKey = key
         reveal(hit.id)
         render(hit.id, animated: true)
-        windows[key]?.raise()
+        tracked[key]?.window.raise()
     }
 
     func stop() {
@@ -146,25 +185,17 @@ final class StripController: WindowWatcherDelegate {
 
         // Windows parked off-screen would otherwise be lost, so bring everything back.
         rescueAllWindows()
-        WindowRescue.clearMarker()
+        if let runMarker { WindowRescue.clearMarker(at: runMarker) }
 
-        windowWatcher.stop()
-        windowWatcher.delegate = nil
+        windowSource.stop()
+        windowSource.delegate = nil
         strips.removeAll()
         rendered.removeAll()
-        windows.removeAll()
+        tracked.removeAll()
         floating.removeAll()
-        appliedSize.removeAll()
-        lastPlaced.removeAll()
-        parked.removeAll()
-        suppressUntil.removeAll()
-        preOwnScreenFraction.removeAll()
-        preOwnScreenHeight.removeAll()
         pinned.removeAll()
         keepOnTopWork?.cancel()
-        touched.removeAll()
         restorePlan = nil
-        restoreRank.removeAll()
         interactiveDisplay = nil
     }
 
@@ -176,11 +207,10 @@ final class StripController: WindowWatcherDelegate {
         if !new.enabled && isRunning { stop(); return }
         guard isRunning else { return }
 
-        windowWatcher.excludedBundleIds = Set(new.excludedBundleIds)
+        windowSource.excludedBundleIds = Set(new.excludedBundleIds)
 
         if old.gap != new.gap || old.outerPadding != new.outerPadding || old.screenPerWindow != new.screenPerWindow {
-            appliedSize.removeAll()
-            lastPlaced.removeAll()
+            forgetPlacements()
         }
 
         // Displays that were just switched off give their windows back; newly enabled ones pick them up.
@@ -197,11 +227,21 @@ final class StripController: WindowWatcherDelegate {
         updateSwipe()
     }
 
+    // MARK: - Per-window state helpers
+
+    /// Makes the next layout pass size and move every window again.
+    private func forgetPlacements(includingParked: Bool = false) {
+        for key in tracked.keys {
+            tracked[key]?.appliedSize = nil
+            tracked[key]?.lastPlaced = nil
+            if includingParked { tracked[key]?.parked = false }
+        }
+    }
+
     // MARK: - Geometry helpers
 
     private func geometry(_ displayID: String) -> StripLayout.Geometry? {
-        guard let screen = StripDisplays.screen(withID: displayID) else { return nil }
-        return StripDisplays.geometry(for: screen, config: config)
+        environment.geometry(for: displayID, config: config)
     }
 
     private func isEnabled(display id: String) -> Bool {
@@ -209,19 +249,12 @@ final class StripController: WindowWatcherDelegate {
     }
 
     private func displayIDUnderMouse() -> String? {
-        let mouse = NSEvent.mouseLocation
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) {
-            let id = StripDisplays.id(for: screen)
-            if strips[id] != nil { return id }
-        }
+        if let id = environment.displayID(at: environment.mouseLocation), strips[id] != nil { return id }
         return strips.keys.sorted().first
     }
 
     private func displayID(atAXPoint point: CGPoint) -> String? {
-        for screen in NSScreen.screens where ScreenHelper.quartzToAX(rect: screen.frame).contains(point) {
-            let id = StripDisplays.id(for: screen)
-            if strips[id] != nil { return id }
-        }
+        if let id = environment.displayID(at: point), strips[id] != nil { return id }
         return displayIDUnderMouse()
     }
 
@@ -242,20 +275,18 @@ final class StripController: WindowWatcherDelegate {
         var height: Double?
     }
 
-    private func placement(for window: ManagedWindow, frame: CGRect, initial: Bool) -> Placement? {
+    private func placement(for window: ManagedWindow, frame: CGRect) -> Placement? {
         if let claim = restorePlan?.claim(key: window.key, bundleId: window.bundleId, title: window.title),
-           StripDisplays.screen(withID: claim.displayID) != nil,
+           environment.displayIDs.contains(claim.displayID),
            isEnabled(display: claim.displayID) {
             return Placement(displayID: claim.displayID, fraction: claim.fraction, rank: claim.rank,
                              ownScreen: claim.ownScreen, height: claim.height)
         }
 
-        let screen = ScreenHelper.screen(containingAXRect: frame)
-        let id = StripDisplays.id(for: screen)
-        guard isEnabled(display: id) else { return nil }
+        let id = environment.displayID(containing: frame)
+        guard isEnabled(display: id), let g = geometry(id) else { return nil }
 
         // A window joining the strip keeps the size it already has.
-        let g = geometry(id) ?? StripDisplays.geometry(for: screen, config: config)
         let fraction = StripLayout.fraction(forWidth: frame.width, in: g)
         let height: Double? = frame.height < g.usableHeight - 6 ? Double(frame.height) : nil
         return Placement(displayID: id, fraction: fraction, rank: nil, height: height)
@@ -264,9 +295,9 @@ final class StripController: WindowWatcherDelegate {
     private func adoptInitial(_ existing: [ManagedWindow]) {
         var entries: [(window: ManagedWindow, plan: Placement, sortKey: Double)] = []
         for window in existing {
-            guard windows[window.key] == nil, !floating.contains(window.key),
+            guard tracked[window.key] == nil, !floating.contains(window.key),
                   let frame = window.frame,
-                  let plan = placement(for: window, frame: frame, initial: true)
+                  let plan = placement(for: window, frame: frame)
             else { continue }
             // Restored windows keep their saved order; the rest follow, left to right.
             let sortKey = plan.rank.map(Double.init) ?? (10_000 + Double(frame.minX))
@@ -276,17 +307,18 @@ final class StripController: WindowWatcherDelegate {
 
         for entry in entries {
             let window = entry.window
-            windows[window.key] = window
+            var state = Tracked(window)
+            state.restoreRank = entry.plan.rank
+            tracked[window.key] = state
             var strip = strips[entry.plan.displayID] ?? Strip()
             let item = StripItem(key: window.key, bundleId: window.bundleId,
                                  title: window.title, widthFraction: entry.plan.fraction,
                                  ownScreen: entry.plan.ownScreen, height: entry.plan.height)
             strip.insert(item, at: strip.items.count, focus: false)
             strips[entry.plan.displayID] = strip
-            if let rank = entry.plan.rank { restoreRank[window.key] = rank }
         }
 
-        let systemFocus = currentSystemFocusKey()
+        let systemFocus = environment.focusedWindowKey()
         for id in strips.keys {
             guard var strip = strips[id] else { continue }
             if let key = systemFocus, strip.index(of: key) != nil {
@@ -302,12 +334,14 @@ final class StripController: WindowWatcherDelegate {
     }
 
     private func adopt(_ window: ManagedWindow) {
-        guard isRunning, windows[window.key] == nil, !floating.contains(window.key),
+        guard isRunning, tracked[window.key] == nil, !floating.contains(window.key),
               let frame = window.frame,
-              let plan = placement(for: window, frame: frame, initial: false)
+              let plan = placement(for: window, frame: frame)
         else { return }
 
-        windows[window.key] = window
+        var state = Tracked(window)
+        state.restoreRank = plan.rank
+        tracked[window.key] = state
         var strip = strips[plan.displayID] ?? Strip()
         let item = StripItem(key: window.key, bundleId: window.bundleId,
                              title: window.title, widthFraction: plan.fraction,
@@ -315,8 +349,7 @@ final class StripController: WindowWatcherDelegate {
 
         var position: Int?
         if let rank = plan.rank {
-            position = rankedPosition(in: strip, rank: rank)
-            restoreRank[window.key] = rank
+            position = RestorePlan.insertionIndex(forRank: rank, among: strip.items.map { tracked[$0.key]?.restoreRank })
         }
         // A window coming back from a saved layout should not steal focus.
         strip.insert(item, at: position, focus: plan.rank == nil)
@@ -328,26 +361,9 @@ final class StripController: WindowWatcherDelegate {
         persistSoon()
     }
 
-    /// Where a restored window belongs among windows that were also restored.
-    private func rankedPosition(in strip: Strip, rank: Int) -> Int? {
-        if let lastLower = strip.items.lastIndex(where: { (restoreRank[$0.key] ?? Int.max) < rank }) {
-            return lastLower + 1
-        }
-        if let firstHigher = strip.items.firstIndex(where: { (restoreRank[$0.key] ?? -1) > rank }) {
-            return firstHigher
-        }
-        return nil
-    }
-
     private func remove(_ key: String, animated: Bool = true) {
         let hit = stripContaining(key)
-        windows[key] = nil
-        appliedSize[key] = nil
-        lastPlaced[key] = nil
-        parked.remove(key)
-        touched.remove(key)
-        suppressUntil[key] = nil
-        restoreRank[key] = nil
+        tracked[key] = nil
         guard let hit else { return }
 
         var strip = hit.strip
@@ -360,8 +376,8 @@ final class StripController: WindowWatcherDelegate {
 
     private func rescan() {
         guard isRunning else { return }
-        for window in windowWatcher.rescan() { adopt(window) }
-        for window in windowWatcher.allWindows where windows[window.key] == nil && !floating.contains(window.key) {
+        for window in windowSource.rescan() { adopt(window) }
+        for window in windowSource.allWindows where tracked[window.key] == nil && !floating.contains(window.key) {
             adopt(window)
         }
     }
@@ -384,8 +400,8 @@ final class StripController: WindowWatcherDelegate {
         let animator = animators[displayID] ?? StripAnimator()
         animators[displayID] = animator
 
-        if animated && abs(from - to) > 0.5 {
-            animator.animate(duration: 0.28, frame: { [weak self] progress in
+        if animated && animationDuration > 0 && abs(from - to) > 0.5 {
+            animator.animate(duration: animationDuration, frame: { [weak self] progress in
                 self?.place(displayID, offset: from + (to - from) * CGFloat(progress))
             }, completion: { [weak self] in
                 self?.place(displayID, offset: to)
@@ -423,27 +439,28 @@ final class StripController: WindowWatcherDelegate {
         let now = CACurrentMediaTime()
 
         for (index, item) in strip.items.enumerated() {
-            guard let window = windows[item.key] else { continue }
+            guard var state = tracked[item.key] else { continue }
             let target = frames[index].size
-            if let applied = appliedSize[item.key],
+            if let applied = state.appliedSize,
                abs(applied.width - target.width) < 1, abs(applied.height - target.height) < 1 {
                 continue
             }
 
-            let origin = parked.contains(item.key)
-                ? CGPoint(x: frames[index].minX, y: StripDisplays.parkingY)
+            let origin = state.parked
+                ? CGPoint(x: frames[index].minX, y: environment.parkingY)
                 : frames[index].origin
-            suppressUntil[item.key] = now + 0.5
-            window.setFrame(CGRect(origin: origin, size: target))
-            lastPlaced[item.key] = origin
-            appliedSize[item.key] = target
+            state.suppressUntil = now + 0.5
+            state.window.setFrame(CGRect(origin: origin, size: target))
+            state.lastPlaced = origin
+            state.appliedSize = target
 
             // Some apps enforce a minimum size. Honour what the app actually gave us.
-            if let actual = window.frame, actual.width > target.width + 2 {
+            if let actual = state.window.frame, actual.width > target.width + 2 {
                 strip.items[index].widthFraction = StripLayout.fraction(forWidth: actual.width, in: g)
-                appliedSize[item.key] = actual.size
+                state.appliedSize = actual.size
                 fractionsChanged = true
             }
+            tracked[item.key] = state
         }
         if fractionsChanged { strips[displayID] = strip }
     }
@@ -457,22 +474,24 @@ final class StripController: WindowWatcherDelegate {
         let now = CACurrentMediaTime()
 
         for (item, frame) in zip(strip.items, frames) {
-            guard let window = windows[item.key] else { continue }
-            suppressUntil[item.key] = now + 0.35
+            guard var state = tracked[item.key] else { continue }
+            state.suppressUntil = now + 0.35
 
             if StripLayout.isVisible(frame, in: g.viewport) {
-                parked.remove(item.key)
-                if let last = lastPlaced[item.key], abs(last.x - frame.minX) < 0.5, abs(last.y - frame.minY) < 0.5 {
+                state.parked = false
+                if let last = state.lastPlaced, abs(last.x - frame.minX) < 0.5, abs(last.y - frame.minY) < 0.5 {
+                    tracked[item.key] = state
                     continue
                 }
-                lastPlaced[item.key] = frame.origin
-                window.setPosition(frame.origin)
-            } else if !parked.contains(item.key) {
-                parked.insert(item.key)
-                let spot = CGPoint(x: frame.minX, y: StripDisplays.parkingY)
-                lastPlaced[item.key] = spot
-                window.setPosition(spot)
+                state.lastPlaced = frame.origin
+                state.window.setPosition(frame.origin)
+            } else if !state.parked {
+                state.parked = true
+                let spot = CGPoint(x: frame.minX, y: environment.parkingY)
+                state.lastPlaced = spot
+                state.window.setPosition(spot)
             }
+            tracked[item.key] = state
         }
     }
 
@@ -505,13 +524,13 @@ final class StripController: WindowWatcherDelegate {
             guard let key = strip.moveFocus(by: action == .focusLeft ? -1 : 1) else { return }
             strips[displayID] = strip
             lastFocusedKey = key
-            windows[key]?.raise()
+            tracked[key]?.window.raise()
 
         case .jumpToFirst, .jumpToLast:
             guard let key = (action == .jumpToFirst ? strip.focusFirst() : strip.focusLast()) else { return }
             strips[displayID] = strip
             lastFocusedKey = key
-            windows[key]?.raise()
+            tracked[key]?.window.raise()
 
         case .moveLeft, .moveRight:
             guard strip.moveFocusedWindow(by: action == .moveLeft ? -1 : 1) else { return }
@@ -549,7 +568,7 @@ final class StripController: WindowWatcherDelegate {
     /// strip, so those do nothing. Returns false for everything else (halves, thirds, ...), which
     /// still hands the window back to the desktop.
     func handleWindowAction(_ action: WindowAction, windowKey key: String) -> Bool {
-        guard isRunning, windows[key] != nil, let hit = stripContaining(key),
+        guard isRunning, tracked[key] != nil, let hit = stripContaining(key),
               let i = hit.strip.index(of: key) else { return false }
         let step = 0.1
         var delta: Double?
@@ -568,8 +587,8 @@ final class StripController: WindowWatcherDelegate {
             return true
         case .center:
             // Snap the window back to the middle of its slot (and scroll the strip so it is centered).
-            lastPlaced[key] = nil
-            appliedSize[key] = nil
+            tracked[key]?.lastPlaced = nil
+            tracked[key]?.appliedSize = nil
             strips[hit.id]?.focusedKey = key
             lastFocusedKey = key
             reveal(hit.id, center: true)
@@ -596,18 +615,18 @@ final class StripController: WindowWatcherDelegate {
     /// Pressing it again returns the window to its previous width. Returns false when the
     /// window is not on a strip, so the normal maximize runs instead.
     func toggleOwnScreen(windowKey key: String) -> Bool {
-        guard isRunning, windows[key] != nil, let hit = stripContaining(key),
+        guard isRunning, let state = tracked[key], let hit = stripContaining(key),
               let i = hit.strip.index(of: key) else { return false }
         var strip = hit.strip
         var item = strip.items[i]
         let isFull = item.widthFraction > 0.98 && (item.ownScreen || config.screenPerWindow)
         if isFull {
             item.ownScreen = false
-            item.widthFraction = preOwnScreenFraction[key] ?? (config.screenPerWindow ? 0.6 : config.newWindowWidth)
-            item.height = preOwnScreenHeight[key] ?? nil
+            item.widthFraction = state.preOwnScreenFraction ?? (config.screenPerWindow ? 0.6 : config.newWindowWidth)
+            item.height = state.preOwnScreenHeight
         } else {
-            preOwnScreenFraction[key] = item.widthFraction
-            preOwnScreenHeight[key] = item.height
+            tracked[key]?.preOwnScreenFraction = item.widthFraction
+            tracked[key]?.preOwnScreenHeight = item.height
             item.height = nil
             item.ownScreen = true
             item.widthFraction = 1
@@ -638,14 +657,14 @@ final class StripController: WindowWatcherDelegate {
     /// keeps its size and position and stays on top while you scroll the strip beneath it.
     private func togglePin() {
         syncFocusFromSystem()
-        guard let key = currentSystemFocusKey() ?? lastFocusedKey else { return }
+        guard let key = environment.focusedWindowKey() ?? lastFocusedKey else { return }
         if pinned[key] != nil {
             unpin(key)
             return
         }
-        guard let window = windows[key] ?? windowWatcher.window(forKey: key), window.isEligible else { return }
+        guard let window = tracked[key]?.window ?? windowSource.window(forKey: key), window.isEligible else { return }
         pinned[key] = window
-        if windows[key] != nil {
+        if tracked[key] != nil {
             detachToFloating(key)     // leaves the strip without being moved or resized
         } else {
             floating.insert(key)
@@ -675,16 +694,16 @@ final class StripController: WindowWatcherDelegate {
 
     private func toggleFloating() {
         guard let key = lastFocusedKey else { return }
-        if windows[key] != nil {
+        if tracked[key] != nil {
             detachToFloating(key)
-        } else if let window = windowWatcher.window(forKey: key) {
+        } else if let window = windowSource.window(forKey: key) {
             floating.remove(key)
             adopt(window)
         }
     }
 
     private func detachToFloating(_ key: String) {
-        guard let window = windows[key] else { return }
+        guard let window = tracked[key]?.window else { return }
         floating.insert(key)
         // A window that was peeking in from the side should not stay half off-screen.
         if let hit = stripContaining(key), let g = geometry(hit.id), let frame = window.frame,
@@ -698,13 +717,8 @@ final class StripController: WindowWatcherDelegate {
 
     // MARK: - Focus
 
-    private func currentSystemFocusKey() -> String? {
-        guard let element = WindowMover.shared.focusedWindow() else { return nil }
-        return WindowMover.shared.windowIdentifier(of: element)
-    }
-
     private func syncFocusFromSystem() {
-        guard let key = currentSystemFocusKey() else { return }
+        guard let key = environment.focusedWindowKey() else { return }
         lastFocusedKey = key
         if let hit = stripContaining(key) {
             strips[hit.id]?.focusedKey = key
@@ -718,19 +732,19 @@ final class StripController: WindowWatcherDelegate {
 
     // MARK: - WindowWatcherDelegate
 
-    func watcher(_ watcher: WindowWatcher, windowAppeared window: ManagedWindow) {
+    func watcher(_ watcher: WindowSource, windowAppeared window: ManagedWindow) {
         overview.close()
         adopt(window)
     }
 
-    func watcher(_ watcher: WindowWatcher, windowGone key: String) {
+    func watcher(_ watcher: WindowSource, windowGone key: String) {
         overview.close()
         floating.remove(key)
         pinned[key] = nil
         remove(key)
     }
 
-    func watcher(_ watcher: WindowWatcher, windowFocused key: String) {
+    func watcher(_ watcher: WindowSource, windowFocused key: String) {
         keepPinnedOnTop()
         lastFocusedKey = key
         guard let hit = stripContaining(key) else { return }
@@ -740,11 +754,11 @@ final class StripController: WindowWatcherDelegate {
         render(hit.id, animated: true)
     }
 
-    func watcher(_ watcher: WindowWatcher, windowChanged key: String) {
-        guard windows[key] != nil else { return }
+    func watcher(_ watcher: WindowSource, windowChanged key: String) {
+        guard let state = tracked[key] else { return }
         if animators.values.contains(where: { $0.isRunning }) { return }
-        if let until = suppressUntil[key], CACurrentMediaTime() < until { return }
-        touched.insert(key)
+        if CACurrentMediaTime() < state.suppressUntil { return }
+        tracked[key]?.touched = true
     }
 
     // MARK: - User drags and resizes
@@ -752,24 +766,25 @@ final class StripController: WindowWatcherDelegate {
     /// Called when the mouse button is released. If the user moved or resized a strip window,
     /// reorder it, move it to another display's strip, or adopt its new width.
     func userInteractionEnded() {
-        guard isRunning, !touched.isEmpty else { return }
-        let keys = touched
-        touched.removeAll()
+        guard isRunning else { return }
+        let keys = tracked.filter { $0.value.touched }.map(\.key)
+        guard !keys.isEmpty else { return }
+        for key in keys { tracked[key]?.touched = false }
         var dirty: Set<String> = []
 
         for key in keys {
-            guard let window = windows[key], !parked.contains(key) else { continue }
+            guard let state = tracked[key], !state.parked else { continue }
+            let window = state.window
             guard window.isEligible, let frame = window.frame else {
                 remove(key)
                 continue
             }
             guard let hit = stripContaining(key) else { continue }
 
-            let targetScreen = ScreenHelper.screen(containingAXRect: frame)
-            let targetID = StripDisplays.id(for: targetScreen)
-            lastPlaced[key] = nil
+            let targetID = environment.displayID(containing: frame)
+            tracked[key]?.lastPlaced = nil
 
-            if targetID != hit.id, isEnabled(display: targetID) {
+            if targetID != hit.id, isEnabled(display: targetID), let g = geometry(targetID) {
                 // Dropped on another display: join that display's strip at the matching position.
                 var from = hit.strip
                 guard let item = from.items.first(where: { $0.key == key }) else { continue }
@@ -777,12 +792,11 @@ final class StripController: WindowWatcherDelegate {
                 strips[hit.id] = from
 
                 var to = strips[targetID] ?? Strip()
-                let g = geometry(targetID) ?? StripDisplays.geometry(for: targetScreen, config: config)
                 let frames = StripLayout.frames(fractions: to.fractions, offset: rendered[targetID] ?? to.offset, in: g)
                 let index = frames.filter { $0.midX < frame.midX }.count
                 to.insert(item, at: index)
                 strips[targetID] = to
-                appliedSize[key] = nil
+                tracked[key]?.appliedSize = nil
                 dirty.insert(hit.id)
                 dirty.insert(targetID)
                 continue
@@ -790,8 +804,8 @@ final class StripController: WindowWatcherDelegate {
 
             guard let g = geometry(hit.id) else { continue }
             var strip = hit.strip
-            let widthChanged = appliedSize[key].map { abs(frame.width - $0.width) > 6 } ?? false
-            let heightChanged = appliedSize[key].map { abs(frame.height - $0.height) > 6 } ?? false
+            let widthChanged = state.appliedSize.map { abs(frame.width - $0.width) > 6 } ?? false
+            let heightChanged = state.appliedSize.map { abs(frame.height - $0.height) > 6 } ?? false
             if widthChanged || heightChanged {
                 // The user resized it: remember the new size.
                 if widthChanged {
@@ -828,12 +842,12 @@ final class StripController: WindowWatcherDelegate {
         }
         syncFocusFromSystem()
         guard let id = activeDisplayID(), let strip = strips[id], !strip.items.isEmpty,
-              let screen = StripDisplays.screen(withID: id) else { return }
+              let screen = environment.screen(for: id) else { return }
 
         var items: [OverviewController.Item] = []
         var targets: [(key: String, id: CGWindowID)] = []
         for item in strip.items {
-            guard let window = windows[item.key] else { continue }
+            guard let window = tracked[item.key]?.window else { continue }
             let size = window.frame?.size ?? CGSize(width: 1600, height: 1000)
             items.append(OverviewController.Item(
                 key: item.key,
@@ -859,7 +873,7 @@ final class StripController: WindowWatcherDelegate {
         strips[hit.id]?.focusedKey = key
         reveal(hit.id)
         render(hit.id, animated: true)
-        windows[key]?.raise()
+        tracked[key]?.window.raise()
         keepPinnedOnTop()
         persistSoon()
     }
@@ -998,7 +1012,7 @@ final class StripController: WindowWatcherDelegate {
             lastFocusedKey = key
             // The focus notification this causes must not scroll the strip away from the snapped spot.
             ignoreFocusRevealUntil = CACurrentMediaTime() + 0.8
-            windows[key]?.raise()
+            tracked[key]?.window.raise()
         }
         persistSoon()
     }
@@ -1007,10 +1021,11 @@ final class StripController: WindowWatcherDelegate {
 
     private func screensChanged() {
         guard isRunning else { return }
-        let valid = Set(NSScreen.screens.map { StripDisplays.id(for: $0) })
+        let connected = environment.displayIDs
+        let valid = Set(connected)
 
         // Windows of a display that was unplugged move to the main display's strip.
-        if let primary = NSScreen.screens.first.map({ StripDisplays.id(for: $0) }) {
+        if let primary = connected.first {
             for (id, strip) in strips where !valid.contains(id) {
                 var target = strips[primary] ?? Strip()
                 for item in strip.items { target.insert(item, at: target.items.count, focus: false) }
@@ -1022,9 +1037,7 @@ final class StripController: WindowWatcherDelegate {
             }
         }
 
-        appliedSize.removeAll()
-        lastPlaced.removeAll()
-        parked.removeAll()
+        forgetPlacements(includingParked: true)
         for id in strips.keys {
             reveal(id)
             render(id, animated: false)
@@ -1038,14 +1051,11 @@ final class StripController: WindowWatcherDelegate {
         animators[displayID]?.cancel()
         var cascade: CGFloat = 0
         for item in strip.items {
-            guard let window = windows[item.key] else { continue }
+            guard let window = tracked[item.key]?.window else { continue }
             rescue(window, in: g, cascade: cascade)
             cascade += 1
             floating.insert(item.key)
-            windows[item.key] = nil
-            appliedSize[item.key] = nil
-            lastPlaced[item.key] = nil
-            parked.remove(item.key)
+            tracked[item.key] = nil
         }
         strips[displayID] = nil
         rendered[displayID] = nil
@@ -1056,9 +1066,10 @@ final class StripController: WindowWatcherDelegate {
             guard let g = geometry(id) else { continue }
             var cascade: CGFloat = 0
             for item in strip.items {
-                guard let window = windows[item.key] else { continue }
-                if parked.contains(item.key) || !(window.frame.map { StripLayout.isVisible($0, in: g.viewport) } ?? false) {
-                    rescue(window, in: g, cascade: cascade)
+                guard let state = tracked[item.key] else { continue }
+                let visible = state.window.frame.map { StripLayout.isVisible($0, in: g.viewport) } ?? false
+                if state.parked || !visible {
+                    rescue(state.window, in: g, cascade: cascade)
                     cascade += 1
                 }
             }
@@ -1076,17 +1087,25 @@ final class StripController: WindowWatcherDelegate {
 
     // MARK: - Persistence
 
-    private func snapshot() -> StripSnapshot? {
-        // While saved windows are still waiting for their apps to launch, keep the old file.
-        if restorePlan?.hasUnclaimed == true { return nil }
+    /// The layout to save. Saved windows whose apps have not reopened yet keep their place, so
+    /// rearranging the strip right after launch no longer loses (or skips saving) the rest.
+    func snapshot() -> StripSnapshot {
         var snapshot = StripSnapshot()
-        for (id, strip) in strips where !strip.items.isEmpty {
-            let items = strip.items.map { item -> StripItem in
+        let pending = restorePlan?.unclaimed ?? [:]
+        for id in Set(strips.keys).union(pending.keys) {
+            var items: [StripItem] = (strips[id]?.items ?? []).map { item in
                 var copy = item
-                if let title = windows[item.key]?.title, !title.isEmpty { copy.title = title }
+                if let title = tracked[item.key]?.window.title, !title.isEmpty { copy.title = title }
                 return copy
             }
-            snapshot.displays[id] = StripSnapshot.DisplayState(items: items, offset: Double(strip.offset))
+            var ranks: [Int?] = items.map { tracked[$0.key]?.restoreRank }
+            for entry in pending[id] ?? [] {
+                let index = RestorePlan.insertionIndex(forRank: entry.rank, among: ranks) ?? items.count
+                items.insert(entry.item, at: index)
+                ranks.insert(entry.rank, at: index)
+            }
+            guard !items.isEmpty else { continue }
+            snapshot.displays[id] = StripSnapshot.DisplayState(items: items, offset: Double(strips[id]?.offset ?? 0))
         }
         return snapshot
     }
@@ -1096,6 +1115,6 @@ final class StripController: WindowWatcherDelegate {
     }
 
     private func saveNow() {
-        if let snapshot = snapshot() { persistence.saveNow(snapshot) }
+        persistence.saveNow(snapshot())
     }
 }

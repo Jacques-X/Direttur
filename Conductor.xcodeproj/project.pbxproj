@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B3258F05487EDC4A45DDA823 /* StripEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 071B2C3F0C595F1D5326D5A0 /* StripEnvironment.swift */; };
 		44901579820FEBC5AFC1C6C0 /* WindowRescue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5DFC860466AB30132C12566 /* WindowRescue.swift */; };
 		99905E4D02C286F1CB4586FC /* InputThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED09DD3AD27612DB7430446A /* InputThread.swift */; };
 		D1DCA8E144C14ADB8632E411 /* Log.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01320D4009163EC118FAE5CA /* Log.swift */; };
@@ -68,7 +69,6 @@
 		CD1ABA218DE42AC624C10768 /* GeneralSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7EAD5F1EFF579463215BC08 /* GeneralSettingsView.swift */; };
 		CDD619BB6B392CC08BD122CC /* SwipeReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89C4169DA5C13E6AA5B542E5 /* SwipeReader.swift */; };
 		CE41CD99367092247B1C1544 /* ManagedWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73011807B7DD84D0EC9C1400 /* ManagedWindow.swift */; };
-		DA5EE7FB776BF12BCB977182 /* AppWindowProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 097098E6C2998BBCDC6DEB61 /* AppWindowProxy.swift */; };
 		E0E4DE19345648DCB67E832C /* SwipeTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = C979400D12F220A2ED2D8918 /* SwipeTracker.swift */; };
 		E11495ACA994533D0E7937F4 /* WindowHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABD17CF7DB304D1DE37FB989 /* WindowHistory.swift */; };
 		E1F8F6927A98F1F6DB4FE77A /* StripLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFA874A28B2DE1C99B53A65E /* StripLayout.swift */; };
@@ -94,12 +94,12 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		071B2C3F0C595F1D5326D5A0 /* StripEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StripEnvironment.swift; sourceTree = "<group>"; };
 		A5DFC860466AB30132C12566 /* WindowRescue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowRescue.swift; sourceTree = "<group>"; };
 		ED09DD3AD27612DB7430446A /* InputThread.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputThread.swift; sourceTree = "<group>"; };
 		01320D4009163EC118FAE5CA /* Log.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Log.swift; sourceTree = "<group>"; };
 		04B76C58B86A3FD65C1ECC55 /* StripModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StripModelTests.swift; sourceTree = "<group>"; };
 		075760D52EF71E0812418B7D /* OverviewThumbnails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverviewThumbnails.swift; sourceTree = "<group>"; };
-		097098E6C2998BBCDC6DEB61 /* AppWindowProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppWindowProxy.swift; sourceTree = "<group>"; };
 		0A1F031E1AC1DA482B469E51 /* KeyboardSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardSettingsView.swift; sourceTree = "<group>"; };
 		0A71CBA73EA1CBF3C8D30197 /* MigrationCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MigrationCoordinator.swift; sourceTree = "<group>"; };
 		0A836C60E0806E932A970FB7 /* ScrollCurve.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollCurve.swift; sourceTree = "<group>"; };
@@ -335,7 +335,6 @@
 		91A8E6C76A18363526B6F054 /* Strip */ = {
 			isa = PBXGroup;
 			children = (
-				097098E6C2998BBCDC6DEB61 /* AppWindowProxy.swift */,
 				73011807B7DD84D0EC9C1400 /* ManagedWindow.swift */,
 				FDBF02592642A2CF4307ACE4 /* StripAnimator.swift */,
 				79E7937FCA482C4FD51A3389 /* StripConfig.swift */,
@@ -349,6 +348,7 @@
 				F5248DE5EF9207BE7DF304A2 /* Overview */,
 				67BE37EAF76A0740E5CE7D7F /* Swipe */,
 				A5DFC860466AB30132C12566 /* WindowRescue.swift */,
+				071B2C3F0C595F1D5326D5A0 /* StripEnvironment.swift */,
 			);
 			path = Strip;
 			sourceTree = "<group>";
@@ -550,11 +550,11 @@
 			buildActionMask = 2147483647;
 			files = (
 				B6A9AE396749BFB75372BC0D /* AppDelegate.swift in Sources */,
+				B3258F05487EDC4A45DDA823 /* StripEnvironment.swift in Sources */,
 				44901579820FEBC5AFC1C6C0 /* WindowRescue.swift in Sources */,
 				99905E4D02C286F1CB4586FC /* InputThread.swift in Sources */,
 				D1DCA8E144C14ADB8632E411 /* Log.swift in Sources */,
 				8A83F2CD3F89C0298621B739 /* AppFilter.swift in Sources */,
-				DA5EE7FB776BF12BCB977182 /* AppWindowProxy.swift in Sources */,
 				99F7C0430ED27F02AF396ECC /* ButtonMapper.swift in Sources */,
 				9CFC371502A53732112B2FEF /* ComplexModificationEngine.swift in Sources */,
 				B42A7B28C05C48DB1F9D6809 /* ConductorApp.swift in Sources */,

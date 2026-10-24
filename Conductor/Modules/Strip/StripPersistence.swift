@@ -41,6 +41,26 @@ struct RestorePlan {
         byDisplay.values.contains { $0.contains { !$0.consumed } }
     }
 
+    /// Saved windows still waiting for their apps, per display, in saved order.
+    var unclaimed: [String: [(rank: Int, item: StripItem)]] {
+        byDisplay
+            .mapValues { entries in entries.filter { !$0.consumed }.map { (rank: $0.rank, item: $0.item) } }
+            .filter { !$0.value.isEmpty }
+    }
+
+    /// Where an entry with `rank` belongs in a list whose entries have the given ranks (nil = not
+    /// from the saved layout): after the last lower rank, else before the first higher rank.
+    /// nil when no entry has a rank to compare with.
+    static func insertionIndex(forRank rank: Int, among ranks: [Int?]) -> Int? {
+        if let lastLower = ranks.lastIndex(where: { ($0 ?? Int.max) < rank }) {
+            return lastLower + 1
+        }
+        if let firstHigher = ranks.firstIndex(where: { ($0 ?? -1) > rank }) {
+            return firstHigher
+        }
+        return nil
+    }
+
     private func find(_ matches: (StripItem) -> Bool) -> (display: String, index: Int)? {
         for display in byDisplay.keys.sorted() {
             for (index, entry) in (byDisplay[display] ?? []).enumerated() where !entry.consumed && matches(entry.item) {

@@ -1,0 +1,89 @@
+import AppKit
+import ApplicationServices
+
+/// Where the strip's windows come from. `WindowWatcher` follows real windows through
+/// Accessibility; tests use a fake.
+protocol WindowSource: AnyObject {
+    var delegate: WindowWatcherDelegate? { get set }
+    var excludedBundleIds: Set<String> { get set }
+    var allWindows: [ManagedWindow] { get }
+    /// Starts observing and returns every eligible window that already exists.
+    func start() -> [ManagedWindow]
+    func stop()
+    /// Windows that were not seen before (for example after switching Spaces).
+    func rescan() -> [ManagedWindow]
+    func window(forKey key: String) -> ManagedWindow?
+}
+
+extension WindowWatcher: WindowSource {}
+
+/// What the strip needs to know about displays and focus. All geometry is in AX space
+/// (top-left origin). `SystemStripEnvironment` asks AppKit and Accessibility; tests use a fake.
+protocol StripEnvironment: AnyObject {
+    /// Stable display ids (see `StripDisplays`), the menu-bar display first.
+    var displayIDs: [String] { get }
+    func geometry(for displayID: String, config: StripConfig) -> StripLayout.Geometry?
+    /// The display that holds most of `rect` (the main display if none does).
+    func displayID(containing rect: CGRect) -> String
+    /// The display under `point`, if any.
+    func displayID(at point: CGPoint) -> String?
+    var mouseLocation: CGPoint { get }
+    /// Where scrolled-out windows are parked: just below the lowest display.
+    var parkingY: CGFloat { get }
+    /// The window that has keyboard focus, as a strip key.
+    func focusedWindowKey() -> String?
+    /// The focused window of one app, as a strip key.
+    func focusedWindowKey(pid: pid_t) -> String?
+    /// Only used to place the overview panel.
+    func screen(for displayID: String) -> NSScreen?
+}
+
+final class SystemStripEnvironment: StripEnvironment {
+
+    var displayIDs: [String] {
+        let screens = NSScreen.screens
+        return screens.map { StripDisplays.id(for: $0, among: screens) }
+    }
+
+    func geometry(for displayID: String, config: StripConfig) -> StripLayout.Geometry? {
+        guard let screen = StripDisplays.screen(withID: displayID) else { return nil }
+        return StripDisplays.geometry(for: screen, config: config)
+    }
+
+    func displayID(containing rect: CGRect) -> String {
+        StripDisplays.id(for: ScreenHelper.screen(containingAXRect: rect))
+    }
+
+    func displayID(at point: CGPoint) -> String? {
+        let screens = NSScreen.screens
+        guard let screen = screens.first(where: { ScreenHelper.quartzToAX(rect: $0.frame).contains(point) }) else {
+            return nil
+        }
+        return StripDisplays.id(for: screen, among: screens)
+    }
+
+    var mouseLocation: CGPoint {
+        // Flipping y is its own inverse, so the AX→Quartz point helper also converts Quartz→AX.
+        ScreenHelper.axToQuartz(point: NSEvent.mouseLocation)
+    }
+
+    var parkingY: CGFloat { StripDisplays.parkingY }
+
+    func focusedWindowKey() -> String? {
+        guard let element = WindowMover.shared.focusedWindow() else { return nil }
+        return WindowMover.shared.windowIdentifier(of: element)
+    }
+
+    func focusedWindowKey(pid: pid_t) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &ref) == .success,
+              let value = ref, CFGetTypeID(value) == AXUIElementGetTypeID()
+        else { return nil }
+        return WindowMover.shared.windowIdentifier(of: value as! AXUIElement)
+    }
+
+    func screen(for displayID: String) -> NSScreen? {
+        StripDisplays.screen(withID: displayID)
+    }
+}

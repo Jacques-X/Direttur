@@ -2,11 +2,11 @@ import AppKit
 import ApplicationServices
 
 protocol WindowWatcherDelegate: AnyObject {
-    func watcher(_ watcher: WindowWatcher, windowAppeared window: ManagedWindow)
-    func watcher(_ watcher: WindowWatcher, windowGone key: String)
-    func watcher(_ watcher: WindowWatcher, windowFocused key: String)
+    func watcher(_ watcher: WindowSource, windowAppeared window: ManagedWindow)
+    func watcher(_ watcher: WindowSource, windowGone key: String)
+    func watcher(_ watcher: WindowSource, windowFocused key: String)
     /// A window moved or resized (this includes moves made by the strip itself).
-    func watcher(_ watcher: WindowWatcher, windowChanged key: String)
+    func watcher(_ watcher: WindowSource, windowChanged key: String)
 }
 
 /// Follows windows across all running apps using Accessibility observers.
