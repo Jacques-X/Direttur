@@ -12,6 +12,8 @@ private final class FakeWindow: ManagedWindow {
     var frame: CGRect?
     var isEligible = true
     private(set) var raiseCount = 0
+    /// Every origin Conductor put the window at, in order.
+    private(set) var origins: [CGPoint] = []
 
     init(_ key: String, bundle: String = "com.example.app", title: String = "", frame: CGRect) {
         self.key = key
@@ -20,8 +22,14 @@ private final class FakeWindow: ManagedWindow {
         self.frame = frame
     }
 
-    func setPosition(_ origin: CGPoint) { frame?.origin = origin }
-    func setFrame(_ newFrame: CGRect) { frame = newFrame }
+    func setPosition(_ origin: CGPoint) {
+        frame?.origin = origin
+        origins.append(origin)
+    }
+    func setFrame(_ newFrame: CGRect) {
+        frame = newFrame
+        origins.append(newFrame.origin)
+    }
     func raise() { raiseCount += 1 }
     func raiseKeepingFocus() {}
 }
@@ -93,7 +101,8 @@ final class StripControllerTests: XCTestCase {
         super.tearDown()
     }
 
-    private func makeController(_ configure: (inout StripConfig) -> Void = { _ in }) -> StripController {
+    private func makeController(animationDuration: TimeInterval = 0,
+                                _ configure: (inout StripConfig) -> Void = { _ in }) -> StripController {
         var config = StripConfig()
         config.enabled = true
         config.overviewGesture = false   // keeps the real trackpad reader off
@@ -105,8 +114,9 @@ final class StripControllerTests: XCTestCase {
             windowSource: source,
             environment: environment,
             runMarker: nil,
-            animationDuration: 0,
-            restoreTimeout: 60)
+            animationDuration: animationDuration,
+            restoreTimeout: 60,
+            focusRevealDelay: 0)
         controllers.append(controller)
         return controller
     }
@@ -264,6 +274,73 @@ final class StripControllerTests: XCTestCase {
         controller.start()
         controller.perform(.recallPinned)
         XCTAssertEqual(a.raiseCount + b.raiseCount + c.raiseCount, 0)
+    }
+
+    func testClosingTheWindowInUseFocusesTheOneThatSlidesIntoItsPlace() {
+        let (_, _, c) = openThree()
+        environment.focused = "b"
+        let controller = makeController()
+        controller.start()
+
+        source.close("b")
+
+        XCTAssertEqual(controller.focusedKey(onDisplay: "main"), "c")
+        XCTAssertEqual(c.raiseCount, 1, "Keyboard focus follows the strip, not the app's own choice")
+        XCTAssertEqual(c.frame!.midX, 500, accuracy: 1)
+    }
+
+    func testClosingABackgroundWindowLeavesFocusAlone() {
+        let (a, _, _) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        source.close("c")
+
+        XCTAssertEqual(controller.focusedKey(onDisplay: "main"), "a")
+        XCTAssertEqual(a.raiseCount, 0)
+    }
+
+    /// Three narrow windows side by side (the tiled layout), with `a` focused.
+    private func openThreeTiled() -> (FakeWindow, FakeWindow, FakeWindow) {
+        let a = FakeWindow("a", frame: CGRect(x: 10, y: 100, width: 300, height: 500))
+        let b = FakeWindow("b", frame: CGRect(x: 320, y: 100, width: 300, height: 500))
+        let c = FakeWindow("c", frame: CGRect(x: 630, y: 100, width: 300, height: 500))
+        source.windows = [a, b, c]
+        environment.focused = "a"
+        return (a, b, c)
+    }
+
+    func testNeighboursGlideIntoTheGapWhenAWindowCloses() {
+        let (_, _, c) = openThreeTiled()
+        let controller = makeController(animationDuration: 0.2) { $0.screenPerWindow = false }
+        controller.start()
+        let oldX = c.frame!.minX
+        let before = c.origins.count
+
+        source.close("a")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+
+        let xs = c.origins.dropFirst(before).map(\.x)
+        guard let firstX = xs.first, let finalX = xs.last else { return XCTFail("The window never moved") }
+        XCTAssertGreaterThan(abs(finalX - oldX), 50, "The window moved to close the gap")
+        XCTAssertGreaterThanOrEqual(xs.count, 4, "It moved in steps, not in one jump")
+        XCTAssertLessThan(abs(firstX - oldX), abs(finalX - oldX) / 2, "The first step starts from where it was")
+    }
+
+    func testNewWindowGlidesFromWhereItsAppOpenedIt() {
+        _ = openThreeTiled()
+        let controller = makeController(animationDuration: 0.2) { $0.screenPerWindow = false }
+        controller.start()
+
+        let spawn = CGPoint(x: 600, y: 300)
+        let d = FakeWindow("d", frame: CGRect(origin: spawn, size: CGSize(width: 250, height: 400)))
+        source.open(d)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+
+        XCTAssertTrue(controller.isManaged(windowKey: "d"))
+        XCTAssertEqual(d.origins.first, spawn, "Resized where it opened, not teleported")
+        XCTAssertGreaterThanOrEqual(d.origins.count, 4)
+        XCTAssertNotEqual(d.origins.last, spawn)
     }
 
     func testRestoreInsertionIndex() {

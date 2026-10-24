@@ -96,7 +96,9 @@ like a scrolling window manager. It works alongside the Windows tab.
 between neighbours, like swiping between full-screen apps. A window keeps whatever size it has
 when it joins the strip and sits centered in its screen; resize it to anything (width and height).
 Turn off *Give every window its own full-width screen* for the tiled layout with gaps instead.
-New windows join to the right of the focused one. Clicking an app in the Dock (or Cmd-Tab)
+New windows join to the right of the focused one, gliding in from where their app opened them, and
+their neighbours slide aside. When you close the window you are using, the others slide into the gap
+and focus stays on the window that takes its place. Clicking an app in the Dock (or Cmd-Tab)
 scrolls the strip to it.
 
 Default shortcuts (all ⌃⌘, so they do not clash with the Rectangle-style ones):

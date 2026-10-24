@@ -21,6 +21,7 @@ final class StripController: WindowWatcherDelegate {
     private let runMarker: URL?
     private let animationDuration: TimeInterval
     private let restoreTimeout: TimeInterval
+    private let focusRevealDelay: TimeInterval
     private let swipe = SwipeReader()
     private var animators: [String: StripAnimator] = [:]
 
@@ -37,6 +38,10 @@ final class StripController: WindowWatcherDelegate {
         var appliedSize: CGSize?
         /// Origin last applied; avoids redundant moves during animations.
         var lastPlaced: CGPoint?
+        /// Where the window last was on the strip, even while parked (then it is off-screen to the
+        /// side). Animations start from here so every window glides from where it was. nil for a
+        /// window that has not been placed yet: it glides from wherever its app opened it.
+        var layoutOrigin: CGPoint?
         /// Scrolled out of view and parked below the lowest display.
         var parked = false
         /// Our own moves also trigger Accessibility notifications; ignore them until this time.
@@ -65,6 +70,13 @@ final class StripController: WindowWatcherDelegate {
     private var keepOnTopWork: DispatchWorkItem?
 
     private var lastFocusedKey: String?
+    /// The focus before the latest change, and when that change happened. Closing a window often
+    /// makes its app focus another window a moment before the close is reported.
+    private var previousFocusedKey: String?
+    private var lastFocusChangeAt: CFTimeInterval = 0
+    /// Focus changes scroll the strip a moment later, so a close can cancel the scroll that the
+    /// app's own choice of next window would cause.
+    private var focusRevealWork: DispatchWorkItem?
     private var ignoreFocusRevealUntil: CFTimeInterval = 0
     private let overview = OverviewController()
     private let thumbnails = OverviewThumbnails()
@@ -81,8 +93,9 @@ final class StripController: WindowWatcherDelegate {
          windowSource: WindowSource = WindowWatcher(),
          environment: StripEnvironment = SystemStripEnvironment(),
          runMarker: URL? = WindowRescue.markerURL,
-         animationDuration: TimeInterval = 0.28,
-         restoreTimeout: TimeInterval = 120) {
+         animationDuration: TimeInterval = 0.3,
+         restoreTimeout: TimeInterval = 120,
+         focusRevealDelay: TimeInterval = 0.08) {
         self.config = config
         self.persistence = persistence
         self.windowSource = windowSource
@@ -90,6 +103,7 @@ final class StripController: WindowWatcherDelegate {
         self.runMarker = runMarker
         self.animationDuration = animationDuration
         self.restoreTimeout = restoreTimeout
+        self.focusRevealDelay = focusRevealDelay
     }
 
     // MARK: - Status (for the settings screen and other modules)
@@ -176,6 +190,7 @@ final class StripController: WindowWatcherDelegate {
         saveNow()
         isRunning = false
         settleWork?.cancel()
+        focusRevealWork?.cancel()
         animators.values.forEach { $0.cancel() }
         animators.removeAll()
         swipe.stop()
@@ -406,15 +421,46 @@ final class StripController: WindowWatcherDelegate {
         let animator = animators[displayID] ?? StripAnimator()
         animators[displayID] = animator
 
-        if animated && animationDuration > 0 && abs(from - to) > 0.5 {
-            animator.animate(duration: animationDuration, frame: { [weak self] progress in
-                self?.place(displayID, offset: from + (to - from) * CGFloat(progress))
-            }, completion: { [weak self] in
-                self?.place(displayID, offset: to)
-            })
-        } else {
-            animator.cancel()
-            place(displayID, offset: to)
+        if animated && animationDuration > 0 {
+            // Every window glides from where it is now to its new place. Animating only the scroll
+            // position made the neighbours of an added or closed window jump.
+            let keys = strip.items.map(\.key)
+            let targets = windowFrames(strip, offset: to, in: g)
+            var starts: [String: CGPoint] = [:]
+            var moving = false
+            for (key, target) in zip(keys, targets) {
+                guard let state = tracked[key] else { continue }
+                let start = state.layoutOrigin ?? state.window.frame?.origin ?? target.origin
+                starts[key] = start
+                if abs(start.x - target.minX) > 0.5 || abs(start.y - target.minY) > 0.5 { moving = true }
+            }
+            if moving {
+                animator.animate(duration: animationDuration, frame: { [weak self] progress in
+                    self?.placeTransition(displayID, keys: keys, starts: starts, targets: targets,
+                                          offsets: (from, to), progress: CGFloat(progress))
+                }, completion: { [weak self] in
+                    self?.place(displayID, offset: to)
+                })
+                return
+            }
+        }
+        animator.cancel()
+        place(displayID, offset: to)
+    }
+
+    /// One frame of a transition: each window is part of the way from `starts` to `targets`.
+    private func placeTransition(_ displayID: String, keys: [String], starts: [String: CGPoint],
+                                 targets: [CGRect], offsets: (from: CGFloat, to: CGFloat), progress t: CGFloat) {
+        guard let g = geometry(displayID) else { return }
+        rendered[displayID] = offsets.from + (offsets.to - offsets.from) * t
+        keepPinnedOnTop()
+        let now = CACurrentMediaTime()
+        for (key, target) in zip(keys, targets) {
+            guard var state = tracked[key], let start = starts[key] else { continue }
+            let origin = CGPoint(x: start.x + (target.minX - start.x) * t,
+                                 y: start.y + (target.minY - start.y) * t)
+            position(&state, at: CGRect(origin: origin, size: target.size), viewport: g.viewport, now: now)
+            tracked[key] = state
         }
     }
 
@@ -452,9 +498,10 @@ final class StripController: WindowWatcherDelegate {
                 continue
             }
 
+            // Resize where the window is now; the move to its slot follows (animated or not).
             let origin = state.parked
                 ? CGPoint(x: frames[index].minX, y: environment.parkingY)
-                : frames[index].origin
+                : state.lastPlaced ?? state.window.frame?.origin ?? frames[index].origin
             state.suppressUntil = now + 0.5
             state.window.setFrame(CGRect(origin: origin, size: target))
             state.lastPlaced = origin
@@ -481,23 +528,27 @@ final class StripController: WindowWatcherDelegate {
 
         for (item, frame) in zip(strip.items, frames) {
             guard var state = tracked[item.key] else { continue }
-            state.suppressUntil = now + 0.35
-
-            if StripLayout.isVisible(frame, in: g.viewport) {
-                state.parked = false
-                if let last = state.lastPlaced, abs(last.x - frame.minX) < 0.5, abs(last.y - frame.minY) < 0.5 {
-                    tracked[item.key] = state
-                    continue
-                }
-                state.lastPlaced = frame.origin
-                state.window.setPosition(frame.origin)
-            } else if !state.parked {
-                state.parked = true
-                let spot = CGPoint(x: frame.minX, y: environment.parkingY)
-                state.lastPlaced = spot
-                state.window.setPosition(spot)
-            }
+            position(&state, at: frame, viewport: g.viewport, now: now)
             tracked[item.key] = state
+        }
+    }
+
+    /// Puts a window at `frame`, its place on the strip, or parks it when that is off-screen.
+    private func position(_ state: inout Tracked, at frame: CGRect, viewport: CGRect, now: CFTimeInterval) {
+        state.suppressUntil = now + 0.35
+        state.layoutOrigin = frame.origin
+        if StripLayout.isVisible(frame, in: viewport) {
+            state.parked = false
+            if let last = state.lastPlaced, abs(last.x - frame.minX) < 0.5, abs(last.y - frame.minY) < 0.5 {
+                return
+            }
+            state.lastPlaced = frame.origin
+            state.window.setPosition(frame.origin)
+        } else if !state.parked {
+            state.parked = true
+            let spot = CGPoint(x: frame.minX, y: environment.parkingY)
+            state.lastPlaced = spot
+            state.window.setPosition(spot)
         }
     }
 
@@ -784,17 +835,54 @@ final class StripController: WindowWatcherDelegate {
         overview.close()
         floating.remove(key)
         forgetPin(key)
+
+        // Closing the window you were using: focus moves to the window that slides into its place,
+        // instead of wherever the app or macOS decides (often a window far away on the strip).
+        let now = CACurrentMediaTime()
+        let wasInUse = lastFocusedKey == key || (previousFocusedKey == key && now - lastFocusChangeAt < 0.5)
+        var neighbour: (displayID: String, key: String)?
+        if wasInUse, let hit = stripContaining(key), let i = hit.strip.index(of: key) {
+            let rest = hit.strip.items.filter { $0.key != key }
+            if !rest.isEmpty { neighbour = (hit.id, rest[min(i, rest.count - 1)].key) }
+        }
+        if let neighbour {
+            focusRevealWork?.cancel()
+            strips[neighbour.displayID]?.focusedKey = neighbour.key
+        }
+
         remove(key)
+
+        if let neighbour {
+            lastFocusedKey = neighbour.key
+            // The focus change this causes must not scroll the strip anywhere else.
+            ignoreFocusRevealUntil = now + 0.6
+            tracked[neighbour.key]?.window.raise()
+        }
     }
 
     func watcher(_ watcher: WindowSource, windowFocused key: String) {
         keepPinnedOnTop()
+        if key != lastFocusedKey {
+            previousFocusedKey = lastFocusedKey
+            lastFocusChangeAt = CACurrentMediaTime()
+        }
         lastFocusedKey = key
         guard let hit = stripContaining(key) else { return }
-        strips[hit.id]?.focusedKey = key
-        guard interactiveDisplay == nil, CACurrentMediaTime() >= ignoreFocusRevealUntil else { return }
-        reveal(hit.id)
-        render(hit.id, animated: true)
+        guard interactiveDisplay == nil, CACurrentMediaTime() >= ignoreFocusRevealUntil else {
+            strips[hit.id]?.focusedKey = key
+            return
+        }
+        // Scroll a moment later, so a window close reported right after can cancel it.
+        focusRevealWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isRunning, self.lastFocusedKey == key,
+                  let hit = self.stripContaining(key) else { return }
+            self.strips[hit.id]?.focusedKey = key
+            self.reveal(hit.id)
+            self.render(hit.id, animated: true)
+        }
+        focusRevealWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + focusRevealDelay, execute: work)
     }
 
     func watcher(_ watcher: WindowSource, windowChanged key: String) {
@@ -825,7 +913,9 @@ final class StripController: WindowWatcherDelegate {
             guard let hit = stripContaining(key) else { continue }
 
             let targetID = environment.displayID(containing: frame)
+            // It is wherever the user dropped it; glide from there into its new place.
             tracked[key]?.lastPlaced = nil
+            tracked[key]?.layoutOrigin = nil
 
             if targetID != hit.id, isEnabled(display: targetID), let g = geometry(targetID) {
                 // Dropped on another display: join that display's strip at the matching position.
