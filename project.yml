@@ -65,3 +65,5 @@ targets:
       base:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Conductor.app/Contents/MacOS/Conductor"
         BUNDLE_LOADER: "$(TEST_HOST)"
+        # Needed now that the project has a signing team: a signed test bundle must have an Info.plist.
+        GENERATE_INFOPLIST_FILE: YES
