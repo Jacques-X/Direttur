@@ -452,12 +452,35 @@ final class StripController: WindowWatcherDelegate {
                                           offsets: (from, to), progress: CGFloat(progress))
                 }, completion: { [weak self] in
                     self?.place(displayID, offset: to)
+                    self?.repairSizes(displayID)
                 })
                 return
             }
         }
         animator.cancel()
         place(displayID, offset: to)
+        repairSizes(displayID)
+    }
+
+    /// Moves `origin` as little as possible so a window of `size` fits inside `area`.
+    static func origin(_ origin: CGPoint, fitting size: CGSize, in area: CGRect) -> CGPoint {
+        CGPoint(x: max(area.minX, min(origin.x, area.maxX - size.width)),
+                y: max(area.minY, min(origin.y, area.maxY - size.height)))
+    }
+
+    /// After windows reach their places: if one came out smaller than its slot asks for (macOS
+    /// shrank it on the way), set the size again now that it is where it belongs.
+    private func repairSizes(_ displayID: String) {
+        guard let strip = strips[displayID] else { return }
+        for item in strip.items {
+            guard let state = tracked[item.key], !state.parked,
+                  let target = state.appliedSize, let origin = state.lastPlaced,
+                  let actual = state.window.frame,
+                  actual.width < target.width - 2 || actual.height < target.height - 2
+            else { continue }
+            tracked[item.key]?.suppressUntil = CACurrentMediaTime() + 0.5
+            state.window.setFrame(CGRect(origin: origin, size: target))
+        }
     }
 
     /// One frame of a transition: each window is part of the way from `starts` to `targets`.
@@ -515,10 +538,13 @@ final class StripController: WindowWatcherDelegate {
                 continue
             }
 
-            // Resize where the window is now; the move to its slot follows (animated or not).
+            // Resize near where the window is now (the move to its slot follows, animated or not),
+            // but shifted so the new size fits on screen: macOS shrinks a window that would stick
+            // out, and it would then arrive in its slot too small (padding around a maximized window).
+            let current = state.lastPlaced ?? state.window.frame?.origin ?? frames[index].origin
             let origin = state.parked
                 ? CGPoint(x: frames[index].minX, y: environment.parkingY)
-                : state.lastPlaced ?? state.window.frame?.origin ?? frames[index].origin
+                : Self.origin(current, fitting: target, in: g.viewport)
             state.suppressUntil = now + 0.5
             state.window.setFrame(CGRect(origin: origin, size: target))
             state.lastPlaced = origin

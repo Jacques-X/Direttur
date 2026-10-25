@@ -11,6 +11,8 @@ private final class FakeWindow: ManagedWindow {
     var title: String
     var frame: CGRect?
     var isEligible = true
+    /// Like macOS: a window can't be sized past this area's right and bottom edges from where it is.
+    var screenLimit: CGRect?
     private(set) var raiseCount = 0
     /// Every origin Conductor put the window at, in order.
     private(set) var origins: [CGPoint] = []
@@ -27,7 +29,12 @@ private final class FakeWindow: ManagedWindow {
         origins.append(origin)
     }
     func setFrame(_ newFrame: CGRect) {
-        frame = newFrame
+        var applied = newFrame
+        if let limit = screenLimit {
+            applied.size.width = min(applied.width, limit.maxX - applied.minX)
+            applied.size.height = min(applied.height, limit.maxY - applied.minY)
+        }
+        frame = applied
         origins.append(newFrame.origin)
     }
     func raise() { raiseCount += 1 }
@@ -427,6 +434,41 @@ final class StripControllerTests: XCTestCase {
 
         XCTAssertTrue(controller.handleWindowAction(.maximize, windowKey: "a"))
         XCTAssertEqual(a.frame!.size, original.size)
+    }
+
+    func testMaximizeFillsTheScreenEvenWhenMacOSClampsSizesFromTheCurrentSpot() {
+        let (a, _, _) = openThree()
+        let controller = makeController()
+        controller.start()
+        XCTAssertTrue(controller.handleWindowAction(.center, windowKey: "a"))   // off the top-left corner
+        a.screenLimit = FakeEnvironment.viewport
+
+        XCTAssertTrue(controller.handleWindowAction(.maximize, windowKey: "a"))
+
+        XCTAssertEqual(a.frame, FakeEnvironment.viewport, "No gap on the right or bottom")
+    }
+
+    func testMaximizeFillsTheScreenWhenAnimated() {
+        let (a, _, _) = openThree()
+        a.screenLimit = FakeEnvironment.viewport
+        let controller = makeController(animationDuration: 0.1)
+        controller.start()
+        XCTAssertTrue(controller.handleWindowAction(.center, windowKey: "a"))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+
+        XCTAssertTrue(controller.handleWindowAction(.maximize, windowKey: "a"))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+
+        XCTAssertEqual(a.frame, FakeEnvironment.viewport)
+    }
+
+    func testOriginIsShiftedJustEnoughToFit() {
+        let area = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        XCTAssertEqual(StripController.origin(CGPoint(x: 100, y: 100), fitting: CGSize(width: 300, height: 300), in: area),
+                       CGPoint(x: 100, y: 100))
+        XCTAssertEqual(StripController.origin(CGPoint(x: 900, y: 700), fitting: CGSize(width: 300, height: 300), in: area),
+                       CGPoint(x: 700, y: 500))
+        XCTAssertEqual(StripController.origin(CGPoint(x: 120, y: 90), fitting: area.size, in: area), .zero)
     }
 
     func testMaximizeOnAFullWidthWindowFillsTheScreenInsteadOfShrinkingIt() {
