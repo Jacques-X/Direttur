@@ -28,8 +28,8 @@ protocol StripEnvironment: AnyObject {
     /// The display under `point`, if any.
     func displayID(at point: CGPoint) -> String?
     var mouseLocation: CGPoint { get }
-    /// Where scrolled-out windows are parked: just below the lowest display.
-    var parkingY: CGFloat { get }
+    /// Where a scrolled-out window of `size` is parked on a display (its top-left corner).
+    func parkingOrigin(on displayID: String, windowSize size: CGSize) -> CGPoint
     /// The window that has keyboard focus, as a strip key.
     func focusedWindowKey() -> String?
     /// The focused window of one app, as a strip key.
@@ -67,7 +67,16 @@ final class SystemStripEnvironment: StripEnvironment {
         ScreenHelper.axToQuartz(point: NSEvent.mouseLocation)
     }
 
-    var parkingY: CGFloat { StripDisplays.parkingY }
+    func parkingOrigin(on displayID: String, windowSize size: CGSize) -> CGPoint {
+        let screens = NSScreen.screens
+        guard let screen = StripDisplays.screen(withID: displayID) else {
+            return CGPoint(x: 0, y: StripDisplays.parkingY)
+        }
+        return StripLayout.parkingOrigin(
+            in: ScreenHelper.quartzToAX(rect: screen.visibleFrame),
+            windowSize: size,
+            otherDisplays: screens.filter { $0 != screen }.map { ScreenHelper.quartzToAX(rect: $0.frame) })
+    }
 
     func focusedWindowKey() -> String? {
         guard let element = WindowMover.shared.focusedWindow() else { return nil }

@@ -494,7 +494,7 @@ final class StripController: WindowWatcherDelegate {
             guard var state = tracked[key], let start = starts[key] else { continue }
             let origin = CGPoint(x: start.x + (target.minX - start.x) * t,
                                  y: start.y + (target.minY - start.y) * t)
-            position(&state, at: CGRect(origin: origin, size: target.size), viewport: g.viewport, now: now)
+            position(&state, at: CGRect(origin: origin, size: target.size), viewport: g.viewport, displayID: displayID, now: now)
             tracked[key] = state
         }
     }
@@ -543,7 +543,7 @@ final class StripController: WindowWatcherDelegate {
             // out, and it would then arrive in its slot too small (padding around a maximized window).
             let current = state.lastPlaced ?? state.window.frame?.origin ?? frames[index].origin
             let origin = state.parked
-                ? CGPoint(x: frames[index].minX, y: environment.parkingY)
+                ? environment.parkingOrigin(on: displayID, windowSize: target)
                 : Self.origin(current, fitting: target, in: g.viewport)
             state.suppressUntil = now + 0.5
             state.window.setFrame(CGRect(origin: origin, size: target))
@@ -573,13 +573,13 @@ final class StripController: WindowWatcherDelegate {
 
         for (item, frame) in zip(strip.items, frames) {
             guard var state = tracked[item.key] else { continue }
-            position(&state, at: frame, viewport: g.viewport, now: now)
+            position(&state, at: frame, viewport: g.viewport, displayID: displayID, now: now)
             tracked[item.key] = state
         }
     }
 
     /// Puts a window at `frame`, its place on the strip, or parks it when that is off-screen.
-    private func position(_ state: inout Tracked, at frame: CGRect, viewport: CGRect, now: CFTimeInterval) {
+    private func position(_ state: inout Tracked, at frame: CGRect, viewport: CGRect, displayID: String, now: CFTimeInterval) {
         state.suppressUntil = now + 0.35
         state.layoutOrigin = frame.origin
         if StripLayout.isVisible(frame, in: viewport) {
@@ -591,7 +591,7 @@ final class StripController: WindowWatcherDelegate {
             state.window.setPosition(frame.origin)
         } else if !state.parked {
             state.parked = true
-            let spot = CGPoint(x: frame.minX, y: environment.parkingY)
+            let spot = environment.parkingOrigin(on: displayID, windowSize: frame.size)
             state.lastPlaced = spot
             state.window.setPosition(spot)
         }

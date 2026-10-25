@@ -128,6 +128,28 @@ enum StripLayout {
             ?? clamp(offset: offset, total: e.total, in: g)
     }
 
+    // MARK: Parking
+
+    /// Where a scrolled-out window is parked: tucked into a bottom corner of its display with only
+    /// a single pixel left on screen. macOS never lets a window go fully off-screen; asked to put
+    /// one entirely off-screen it pulls it back until a corner shows (the window corners that used
+    /// to peek out at the bottom). The corner is chosen so the window does not reach onto another
+    /// display. AX space; `area` is the display's visible frame.
+    static func parkingOrigin(in area: CGRect, windowSize size: CGSize, otherDisplays: [CGRect]) -> CGPoint {
+        let candidates = [
+            CGPoint(x: area.maxX - 1, y: area.maxY - 1),                  // bottom-right
+            CGPoint(x: area.minX - size.width + 1, y: area.maxY - 1),     // bottom-left
+        ]
+        func overlap(_ origin: CGPoint) -> CGFloat {
+            let rect = CGRect(origin: origin, size: size)
+            return otherDisplays.reduce(0) { total, display in
+                let i = display.intersection(rect)
+                return total + (i.isNull ? 0 : i.width * i.height)
+            }
+        }
+        return candidates.min { overlap($0) < overlap($1) } ?? candidates[0]
+    }
+
     // MARK: Visibility
 
     /// True when any part of the frame is on the viewport horizontally.

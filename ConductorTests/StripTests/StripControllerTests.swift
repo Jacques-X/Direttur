@@ -84,7 +84,15 @@ private final class FakeEnvironment: StripEnvironment {
     }
     func displayID(at point: CGPoint) -> String? { displays.first { $0.frame.contains(point) }?.id }
     var mouseLocation: CGPoint { CGPoint(x: 500, y: 400) }
-    var parkingY: CGFloat { 2000 }
+    func parkingOrigin(on displayID: String, windowSize size: CGSize) -> CGPoint {
+        let frame = displays.first { $0.id == displayID }?.frame ?? Self.viewport
+        return CGPoint(x: frame.maxX - 1, y: frame.maxY - 1)
+    }
+    /// True when the window sits in the parking corner (only its top-left pixel on screen).
+    func isParked(_ window: FakeWindow) -> Bool {
+        guard let frame = window.frame else { return false }
+        return frame.minX >= Self.viewport.maxX - 1 && frame.minY >= Self.viewport.maxY - 1
+    }
     func focusedWindowKey() -> String? { focused }
     func focusedWindowKey(pid: pid_t) -> String? { focused }
     func screen(for displayID: String) -> NSScreen? { nil }
@@ -155,8 +163,8 @@ final class StripControllerTests: XCTestCase {
         // One screen-wide slot per window: `a` is centered on screen, the others are parked below.
         XCTAssertEqual(a.frame!.midX, 500, accuracy: 1)
         XCTAssertEqual(a.frame!.width, 600, accuracy: 1)
-        XCTAssertEqual(b.frame!.minY, environment.parkingY)
-        XCTAssertEqual(c.frame!.minY, environment.parkingY)
+        XCTAssertTrue(environment.isParked(b))
+        XCTAssertTrue(environment.isParked(c))
     }
 
     func testFocusRightScrollsToTheNextWindow() {
@@ -169,7 +177,7 @@ final class StripControllerTests: XCTestCase {
         XCTAssertEqual(controller.focusedKey(onDisplay: "main"), "b")
         XCTAssertEqual(b.raiseCount, 1)
         XCTAssertEqual(b.frame!.midX, 500, accuracy: 1)
-        XCTAssertEqual(a.frame!.minY, environment.parkingY)
+        XCTAssertTrue(environment.isParked(a))
     }
 
     func testMoveRightSwapsWindows() {
@@ -213,7 +221,7 @@ final class StripControllerTests: XCTestCase {
         let (a, b, c) = openThree()
         let controller = makeController()
         controller.start()
-        XCTAssertEqual(b.frame!.minY, environment.parkingY)
+        XCTAssertTrue(environment.isParked(b))
 
         controller.stop()
 
@@ -579,6 +587,29 @@ final class StripControllerTests: XCTestCase {
         controller.perform(.recallPinned)
 
         XCTAssertEqual(a.raiseCount, 1, "Still pinned, so Show Pinned Window brings it up")
+    }
+
+    func testParkedWindowsShowAtMostOnePixel() {
+        let (_, b, _) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        let visible = FakeEnvironment.viewport.intersection(b.frame!)
+        XCTAssertLessThanOrEqual(visible.width, 1)
+        XCTAssertLessThanOrEqual(visible.height, 1)
+    }
+
+    func testParkingAvoidsReachingOntoAnotherDisplay() {
+        let main = CGRect(x: 0, y: 25, width: 1000, height: 775)
+        let size = CGSize(width: 600, height: 500)
+        // Nothing to the right: bottom-right corner.
+        XCTAssertEqual(StripLayout.parkingOrigin(in: main, windowSize: size, otherDisplays: []),
+                       CGPoint(x: 999, y: 799))
+        // A display to the right: use the bottom-left corner instead.
+        let right = CGRect(x: 1000, y: 0, width: 1200, height: 900)
+        let origin = StripLayout.parkingOrigin(in: main, windowSize: size, otherDisplays: [right])
+        XCTAssertEqual(origin, CGPoint(x: -599, y: 799))
+        XCTAssertFalse(CGRect(origin: origin, size: size).intersects(right))
     }
 
     func testRestoreInsertionIndex() {

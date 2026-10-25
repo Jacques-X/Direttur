@@ -34,8 +34,8 @@ enum StripDisplays {
         )
     }
 
-    /// Vertical position (AX space) just below the lowest display. Windows that are scrolled
-    /// out of the strip are parked here so they never show up on a neighbouring display.
+    /// Vertical position (AX space) just below the lowest display. Only a fallback for parking when
+    /// a display has gone away; see `StripLayout.parkingOrigin` for the normal spot.
     static var parkingY: CGFloat {
         let lowest = NSScreen.screens
             .map { ScreenHelper.quartzToAX(rect: $0.frame).maxY }
