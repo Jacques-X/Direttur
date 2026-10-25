@@ -402,6 +402,24 @@ final class StripControllerTests: XCTestCase {
         XCTAssertEqual(a.frame!.midY, FakeEnvironment.viewport.midY, accuracy: 1)
     }
 
+    func testCenterUsesTheSpecialSizeForFinderAndTerminal() {
+        for bundle in ["com.apple.finder", "com.apple.Terminal"] {
+            let window = FakeWindow("w-\(bundle)", bundle: bundle, frame: CGRect(x: 10, y: 100, width: 600, height: 500))
+            source = FakeWindowSource()
+            source.windows = [window]
+            environment.focused = window.key
+            let controller = makeController()
+            controller.start()
+
+            XCTAssertTrue(controller.handleWindowAction(.center, windowKey: window.key))
+
+            XCTAssertEqual(window.frame!.width, 940, accuracy: 1, bundle)
+            XCTAssertEqual(window.frame!.height, 430, accuracy: 1, bundle)
+            XCTAssertEqual(window.frame!.midX, FakeEnvironment.viewport.midX, accuracy: 1, bundle)
+            controller.stop()
+        }
+    }
+
     func testCenterThirdIsAThirdWideAndFullHeight() {
         let (a, _, _) = openThree()
         let controller = makeController()

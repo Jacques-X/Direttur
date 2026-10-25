@@ -121,7 +121,7 @@ the same result as off the strip, while the window stays on the strip:
 |---|---|
 | Maximize (⌃⌥↩) | Fills the whole screen, like off the strip (menu bar and Dock stay); press again to go back |
 | Almost Maximize (⌃⌥⇧↩) | A screen of its own inside the strip's edge padding; press again to go back |
-| Center (⌃⌥C) | 75 % of the screen, centered (Finder: its usual window size) |
+| Center (⌃⌥C) | 75 % of the screen, centered (Finder and Terminal: 940 × 430) |
 | Center Half / Third / Two-Thirds / Three-Fourths | That width, full height, centered |
 | Larger / Smaller (⌃⌥= / ⌃⌥-) | Grows or shrinks both ways |
 | Wider / Narrower, Taller / Shorter, Maximize Height | Resizes in place |

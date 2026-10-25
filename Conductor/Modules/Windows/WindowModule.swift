@@ -236,8 +236,9 @@ final class WindowModule: EventConsumer {
             for: action, screen: screen, currentFrame: quartzFrame
         ) else { return }
 
-        if action == .center, isFinderFrontmost {
-            quartzTarget = centeredFrame(size: StripController.finderCenterSize, in: screen.visibleFrame)
+        if action == .center, let bundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+           let size = StripController.centerSizes[bundleId] {
+            quartzTarget = centeredFrame(size: size, in: screen.visibleFrame)
         }
 
         // Convert to AX space and apply
@@ -265,10 +266,6 @@ final class WindowModule: EventConsumer {
 
             mover.setFrame(ScreenHelper.quartzToAX(rect: centeredQuartzFrame), on: window)
         }
-    }
-
-    private var isFinderFrontmost: Bool {
-        NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder"
     }
 
     private func centeredFrame(size: CGSize, in bounds: CGRect) -> CGRect {

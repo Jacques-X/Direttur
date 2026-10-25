@@ -476,7 +476,9 @@ final class StripController: WindowWatcherDelegate {
             guard let state = tracked[item.key], !state.parked,
                   let target = state.appliedSize, let origin = state.lastPlaced,
                   let actual = state.window.frame,
-                  actual.width < target.width - 2 || actual.height < target.height - 2
+                  // More than a few points: Terminal and similar apps round down to whole
+                  // character cells, and retrying would never get the exact size.
+                  actual.width < target.width - 24 || actual.height < target.height - 24
             else { continue }
             tracked[item.key]?.suppressUntil = CACurrentMediaTime() + 0.5
             state.window.setFrame(CGRect(origin: origin, size: target))
@@ -700,8 +702,12 @@ final class StripController: WindowWatcherDelegate {
         }
     }
 
-    /// Finder's preferred size when centered (matches what Finder opens new windows at).
-    static let finderCenterSize = CGSize(width: 940, height: 430)
+    /// Apps that get a fixed size from Center (⌃⌥C) instead of 75 % of the screen, on and off the
+    /// strip. Finder's matches what it opens new windows at; Terminal gets the same.
+    static let centerSizes: [String: CGSize] = [
+        "com.apple.finder": CGSize(width: 940, height: 430),
+        "com.apple.Terminal": CGSize(width: 940, height: 430),
+    ]
     private static let undoDepth = 20
 
     /// Applies a Rectangle-style shortcut to a strip window so it gets the same result as off the
@@ -732,9 +738,8 @@ final class StripController: WindowWatcherDelegate {
             item.height = nil
 
         case .center:
-            let size = item.bundleId == "com.apple.finder"
-                ? Self.finderCenterSize
-                : CGSize(width: g.viewport.width * 0.75, height: g.usableHeight * 0.75)
+            let size = Self.centerSizes[item.bundleId]
+                ?? CGSize(width: g.viewport.width * 0.75, height: g.usableHeight * 0.75)
             item.widthFraction = Self.clampedFraction(StripLayout.fraction(forWidth: size.width, in: g))
             item.height = Self.height(Double(size.height), in: g)
             centerOnScreen = true
