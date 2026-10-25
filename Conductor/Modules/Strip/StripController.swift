@@ -549,6 +549,8 @@ final class StripController: WindowWatcherDelegate {
             state.window.setFrame(CGRect(origin: origin, size: target))
             state.lastPlaced = origin
             state.appliedSize = target
+            // The window is physically here now, so a following glide must start from here.
+            if !state.parked { state.layoutOrigin = origin }
 
             // Some apps enforce a minimum size. Honour what the app actually gave us.
             if let actual = state.window.frame, actual.width > target.width + 2 {
