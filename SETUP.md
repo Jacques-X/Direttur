@@ -106,7 +106,7 @@ smooth scrolling and scroll direction, and window snapping, moves and **Quit on 
 app when you close its last window (apps still ask to save; Finder and any app you add stay running). The Strip, Shelf and General panes
 link to the list instead of keeping shortcut rows of their own.
 
-In `config.json` (version 6) all of these are one `bindings` list. The module sections keep only their
+In `config.json` (version 7) all of these are one `bindings` list. The module sections keep only their
 settings, so `windows.shortcuts`, `strip.shortcuts`, `general.pause_shortcut`, `shelf.shortcut`,
 `mouse.button_mappings`, `mouse.gesture_mappings` and `keyboard.profiles` are no longer written.
 Each binding has a trigger and an action:
@@ -385,7 +385,23 @@ or a link in a note. **Copy Link** on a row in Shortcuts gives you the link for 
 
 Links that add, convert or merge files ask first, naming the files, unless **General › Links › Let links
 add, convert and merge files without asking** is on. No link can run commands. Switch links off
-altogether under **General › Links**. Every link is logged (category `links`).
+altogether under **General › Links**. Every link is logged (category `links`), by route only, never
+with file paths or text.
+
+Links that change settings (`module/…`, `pause`, `resume`, `toggle-pause`) also ask first, and links that send
+input (copy, paste, middle-click, back, forward, tab switching) ask too, unless **Let links change settings
+without asking** is on (`links_may_change_settings` in `config.json`).
+
+### Notes on this version (not yet confirmed on a live build)
+
+- **Display moves** are ⌃⌥⌘ ← / →. They follow the physical arrangement (right then below for next,
+  left then above for previous), and do nothing when there is no neighbouring display. Upgrading adds them
+  to config version 7 only where the keys are free.
+- **Display ids** are now the system display UUID. Saved layouts and disabled-display lists are migrated
+  on first launch; identical monitors no longer share an id.
+- **Caps Lock** rules are applied by mapping Caps Lock to F18 with `hidutil` at launch (removed on quit).
+  If Conductor crashes, Caps Lock stays remapped until the next launch or a restart.
+- **Spaces**: only windows on the current Space are adopted on rescan.
 
 ## Menu bar and settings window
 

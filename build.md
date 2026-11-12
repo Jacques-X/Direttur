@@ -1955,3 +1955,10 @@ the Mouse pane's gesture editor) and unused helpers (`glassGroup`, `stopPolling`
 `decayedVelocity`, `Adjustments.isIdentity`, `MouseGestureMapping.triggerDisplayName`). Fixed the
 compiler's concurrency and capture warnings. `StableHostingView` (in `DesignSystem.swift`) hosts the
 shelf, toast and convert ring and defers constraint requests made mid-pass, which fixed the shelf crash.
+
+
+---
+
+> **Note (Nov 2026):** the audit changes (display ids, Caps Lock via F18, spatial display moves, input
+> pipeline) were written without a compiler or test run. Treat this document's behaviour descriptions as
+> unverified until the project has been built and `xcodebuild test` passes.
