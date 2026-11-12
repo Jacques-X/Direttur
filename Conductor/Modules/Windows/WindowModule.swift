@@ -282,7 +282,10 @@ final class WindowModule: EventConsumer {
         // false: they take the window off the strip below, and Undo puts it back.
         if StripController.current?.handleWindowAction(action, windowKey: windowId) == true { return }
         if action == .undo, StripController.current?.restoreEjected(windowKey: windowId) == true { return }
-        if action != .undo { StripController.current?.release(windowKey: windowId) }
+        // Display moves decide below: a window going to a display with a strip joins it, so it is
+        // not marked as floating first.
+        let movesDisplay = action == .moveToNextDisplay || action == .moveToPrevDisplay
+        if action != .undo && !movesDisplay { StripController.current?.release(windowKey: windowId) }
 
         // Get current frame in AX space
         guard let axFrame = mover.getFrame(of: window) else { return }
@@ -302,15 +305,15 @@ final class WindowModule: EventConsumer {
             lastSnap = nil
             return
 
-        case .moveToNextDisplay:
-            let nextScreen = ScreenHelper.nextScreen(after: screen)
-            moveToScreen(nextScreen, window: window, windowId: windowId, axFrame: axFrame, currentScreen: screen)
-            lastSnap = nil
-            return
-
-        case .moveToPrevDisplay:
-            let prevScreen = ScreenHelper.prevScreen(before: screen)
-            moveToScreen(prevScreen, window: window, windowId: windowId, axFrame: axFrame, currentScreen: screen)
+        case .moveToNextDisplay, .moveToPrevDisplay:
+            // Spatial: Next is the display on the right (or below), Previous the one on the left (or above).
+            let forward = action == .moveToNextDisplay
+            let screens = NSScreen.screens
+            if let index = SnapCycle.displayNeighbourIndex(of: screen.frame, forward: forward,
+                                                           among: screens.map(\.frame), yUp: true) {
+                moveToScreen(screens[index], window: window, windowId: windowId, axFrame: axFrame,
+                             currentScreen: screen, duration: duration)
+            }
             lastSnap = nil
             return
 
@@ -411,7 +414,8 @@ final class WindowModule: EventConsumer {
         window: AXUIElement,
         windowId: String,
         axFrame: CGRect,
-        currentScreen: NSScreen
+        currentScreen: NSScreen,
+        duration: TimeInterval
     ) {
         let sourceVisible = currentScreen.visibleFrame
         let destVisible   = targetScreen.visibleFrame
@@ -432,7 +436,19 @@ final class WindowModule: EventConsumer {
 
         let newAX = ScreenHelper.quartzToAX(rect: newQuartz)
         history.push(windowId: windowId, frame: axFrame)
-        mover.setFrame(newAX, on: window)
+
+        let displayID = StripDisplays.id(for: targetScreen)
+        if let strip = StripController.current, strip.hasEnabledStrip(onDisplay: displayID) {
+            // Onto a display with a strip: place it there and let that strip take it in (it glides into its slot).
+            glide.cancel(id: windowId)
+            mover.setFrame(newAX, on: window)
+            strip.displayMoveFinished(windowKey: windowId, onDisplay: displayID)
+        } else {
+            // A display without a strip: the window leaves the strip it was on and glides across.
+            StripController.current?.release(windowKey: windowId)
+            glide.move(window, id: windowId, from: axFrame, to: newAX,
+                       within: ScreenHelper.quartzToAX(rect: destVisible), duration: duration)
+        }
     }
 
     // MARK: - Shortcut map

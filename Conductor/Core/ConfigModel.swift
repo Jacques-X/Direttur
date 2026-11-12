@@ -4,7 +4,7 @@ import CoreGraphics
 // MARK: - Root
 
 struct ConductorConfig: Codable {
-    var version: Int = 6
+    var version: Int = 7
     var keyboard: KeyboardConfig = KeyboardConfig()
     var windows: WindowsConfig = WindowsConfig()
     var strip: StripConfig = StripConfig()
@@ -327,6 +327,7 @@ struct WindowShortcut: Codable, Identifiable {
         .leftHalf, .rightHalf, .topHalf, .bottomHalf,
         .topLeft, .topRight, .bottomLeft, .bottomRight,
         .maximize, .center,
+        .moveToPrevDisplay, .moveToNextDisplay,
     ]
 
     static var defaults: [WindowShortcut] {
@@ -345,8 +346,8 @@ struct WindowShortcut: Codable, Identifiable {
             .init(action: .bottomRight, key: "k", modifiers: ["ctrl", "option"]),
             .init(action: .maximize, key: "return", modifiers: ["ctrl", "option"]),
             .init(action: .maximizeHeight, key: "up", modifiers: ["ctrl", "option", "shift"]),
-            .init(action: .moveToPrevDisplay, key: "left", modifiers: ["ctrl", "option", "shift"]),
-            .init(action: .moveToNextDisplay, key: "right", modifiers: ["ctrl", "option", "shift"]),
+            .init(action: .moveToPrevDisplay, key: "left", modifiers: ["ctrl", "option", "cmd"]),
+            .init(action: .moveToNextDisplay, key: "right", modifiers: ["ctrl", "option", "cmd"]),
             .init(action: .makeLarger, key: "equal_sign", modifiers: ["ctrl", "option"]),
             .init(action: .makeSmaller, key: "hyphen", modifiers: ["ctrl", "option"]),
             .init(action: .center, key: "c", modifiers: ["ctrl", "option"]),
@@ -707,7 +708,7 @@ extension ConductorConfig {
         func unique(_ ids: [String]) throws {
             try require(Set(ids).count == ids.count, "Duplicate rule or profile identifiers.")
         }
-        try require(version == 6, "Unsupported configuration version \(version).")
+        try require(version == 7, "Unsupported configuration version \(version).")
         try require(keyboard.currentProfile != nil, "The active keyboard profile does not exist.")
         try unique(keyboard.profiles.map(\.id))
         for profile in keyboard.profiles {
@@ -863,6 +864,28 @@ extension ConductorConfig {
     }
 }
 
+// MARK: - Version 7: display moves
+
+extension ConductorConfig {
+    /// Binds ⌃⌥⌘ ← / → to Previous / Next Display, each only if that key is not used by another
+    /// binding. Window shortcuts live in the window module's list; everything else is checked through
+    /// the flat binding list.
+    mutating func addDisplayMoveShortcuts() {
+        let wanted: [(WindowAction, String)] = [(.moveToPrevDisplay, "left"), (.moveToNextDisplay, "right")]
+        let modifiers = ["ctrl", "option", "cmd"]
+        for (action, key) in wanted {
+            let taken = projectedBindings.contains { binding in
+                guard case .key(let spec) = binding.trigger else { return false }
+                return spec.key == key && Set(spec.modifiers) == Set(modifiers)
+            } || disabledBindings.contains { binding in
+                guard case .key(let spec) = binding.trigger else { return false }
+                return spec.key == key && Set(spec.modifiers) == Set(modifiers)
+            }
+            if !taken { windows.shortcuts.append(WindowShortcut(action: action, key: key, modifiers: modifiers)) }
+        }
+    }
+}
+
 // MARK: - Version 5: fewer shortcuts
 
 extension ConductorConfig {
@@ -870,7 +893,9 @@ extension ConductorConfig {
     /// the pause and shelf shortcuts, the Caps Lock / ⌘-tap → Escape remaps and the side mouse
     /// buttons' Back / Forward. The actions themselves stay and can be bound again in Settings.
     mutating func slimDownShortcuts() {
-        windows.shortcuts.removeAll { !WindowShortcut.defaultActions.contains($0.action) }
+        // Display moves were not among the version 5 defaults; version 7 binds them again.
+        let kept = WindowShortcut.defaultActions.subtracting([.moveToPrevDisplay, .moveToNextDisplay])
+        windows.shortcuts.removeAll { !kept.contains($0.action) }
         strip.shortcuts = []
         shelf.shortcut = nil
         general.pauseShortcut = nil

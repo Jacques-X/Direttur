@@ -91,6 +91,7 @@ private final class FakeEnvironment: StripEnvironment {
     func otherDisplayFrames(excluding displayID: String) -> [CGRect] {
         displays.filter { $0.id != displayID }.map { $0.frame }
     }
+    func displayFrame(for displayID: String) -> CGRect? { displays.first { $0.id == displayID }?.frame }
     /// True when the window sits in the parking corner (only its top-left pixel on screen).
     func isParked(_ window: FakeWindow) -> Bool {
         guard let frame = window.frame else { return false }
@@ -804,4 +805,50 @@ final class WindowRescueTests: XCTestCase {
         let huge = WindowRescue.rescueFrame(for: CGSize(width: 5000, height: 5000), index: 0, in: display)
         XCTAssertTrue(display.contains(huge))
     }
+
+    // MARK: - Moving between displays
+
+    func testNextDisplayGoesToTheRightAndPreviousToTheLeft() {
+        environment.displays.append((id: "left", frame: CGRect(x: -800, y: 0, width: 800, height: 600)))
+        _ = openThree()
+        let controller = makeController()
+        controller.start()
+
+        // The display on the left comes second in the list, but → must not go there.
+        XCTAssertTrue(controller.handleWindowAction(.moveToNextDisplay, windowKey: "a"))
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["a", "b", "c"])
+        XCTAssertEqual(controller.windowKeys(onDisplay: "left"), [])
+
+        XCTAssertTrue(controller.handleWindowAction(.moveToPrevDisplay, windowKey: "a"))
+        XCTAssertEqual(controller.windowKeys(onDisplay: "left"), ["a"])
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["b", "c"])
+
+        // And back again.
+        XCTAssertTrue(controller.handleWindowAction(.moveToNextDisplay, windowKey: "a"))
+        XCTAssertEqual(controller.windowKeys(onDisplay: "left"), [])
+        XCTAssertTrue(controller.windowKeys(onDisplay: "main").contains("a"))
+    }
+
+    func testAWindowComesBackToTheStripAfterAMoveToADisplayWithoutOne() {
+        environment.displays.append((id: "side", frame: CGRect(x: 1000, y: 0, width: 800, height: 600)))
+        _ = openThree()
+        let controller = makeController { $0.disabledDisplays = ["side"] }
+        controller.start()
+
+        // The strip is off on "side": the strip lets go (the window module then moves it normally).
+        XCTAssertFalse(controller.handleWindowAction(.moveToNextDisplay, windowKey: "a"))
+        controller.release(windowKey: "a")
+        XCTAssertFalse(controller.isManaged(windowKey: "a"))
+
+        // Moved back to the main display by a shortcut: it joins the strip again.
+        controller.displayMoveFinished(windowKey: "a", onDisplay: "main")
+        XCTAssertTrue(controller.isManaged(windowKey: "a"))
+        XCTAssertTrue(controller.windowKeys(onDisplay: "main").contains("a"))
+
+        // Nothing happens on a display whose strip is off.
+        controller.release(windowKey: "b")
+        controller.displayMoveFinished(windowKey: "b", onDisplay: "side")
+        XCTAssertFalse(controller.isManaged(windowKey: "b"))
+    }
+
 }

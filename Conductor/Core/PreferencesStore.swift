@@ -81,12 +81,11 @@ final class PreferencesStore: ObservableObject {
         // Version 6 moved every shortcut, remap and mouse mapping into one `bindings` list. The decoder
         // has already read the old per-module fields, so older files only need the new version number.
         if config.version < 6 { config.version = 6 }
-        // Display moves used ⌃⌥⌘ ←/→; an untouched binding becomes ⌃⌥⇧ ←/→.
-        for i in config.windows.shortcuts.indices {
-            let s = config.windows.shortcuts[i]
-            guard s.action == .moveToPrevDisplay || s.action == .moveToNextDisplay,
-                  Set(s.modifiers) == ["ctrl", "option", "cmd"] else { continue }
-            config.windows.shortcuts[i].modifiers = ["ctrl", "option", "shift"]
+        // Version 7: ⌃⌥⌘ ←/→ move the window to the previous / next display (Rectangle's keys). A binding
+        // the user already has is left alone, and a key that is already taken is not overwritten.
+        if config.version < 7 {
+            config.addDisplayMoveShortcuts()
+            config.version = 7
         }
         try config.validate()
         return config

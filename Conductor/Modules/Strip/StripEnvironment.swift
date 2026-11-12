@@ -19,6 +19,7 @@ extension WindowWatcher: WindowSource {}
 
 extension StripEnvironment {
     func otherDisplayFrames(excluding displayID: String) -> [CGRect] { [] }
+    func displayFrame(for displayID: String) -> CGRect? { nil }
 }
 
 /// What the strip needs to know about displays and focus. All geometry is in AX space
@@ -36,6 +37,9 @@ protocol StripEnvironment: AnyObject {
     func parkingOrigin(on displayID: String, windowSize size: CGSize) -> CGPoint
     /// Full frames of every other connected display, so a strip doesn't spill onto them.
     func otherDisplayFrames(excluding displayID: String) -> [CGRect]
+    /// The full frame of a display (AX space), so "next display" can follow how displays are arranged.
+    /// nil when unknown; then displays are taken in list order.
+    func displayFrame(for displayID: String) -> CGRect?
     /// The window that has keyboard focus, as a strip key.
     func focusedWindowKey() -> String?
     /// The focused window of one app, as a strip key.
@@ -90,6 +94,10 @@ final class SystemStripEnvironment: StripEnvironment {
         return screens
             .filter { StripDisplays.id(for: $0, among: screens) != displayID }
             .map { ScreenHelper.quartzToAX(rect: $0.frame) }
+    }
+
+    func displayFrame(for displayID: String) -> CGRect? {
+        StripDisplays.screen(withID: displayID).map { ScreenHelper.quartzToAX(rect: $0.frame) }
     }
 
     func focusedWindowKey() -> String? {

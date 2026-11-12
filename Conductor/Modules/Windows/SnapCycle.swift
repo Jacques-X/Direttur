@@ -96,6 +96,24 @@ enum SnapCycle {
         return candidates.min { $0.1 < $1.1 }?.0
     }
 
+    /// The display a "Next Display" (`forward`) or "Previous Display" shortcut leads to. It is spatial:
+    /// Next is the display on the right (or below, with stacked displays), Previous the one on the left
+    /// (or above), so → never lands on a display that is to the left. Only when no display touches
+    /// `current` in any direction (a diagonal arrangement) does it fall back to list order.
+    /// Returns nil when there is no display that way.
+    static func displayNeighbourIndex(of current: CGRect, forward: Bool, among displays: [CGRect], yUp: Bool = true) -> Int? {
+        let directions: [WindowAction] = forward ? [.rightHalf, .bottomHalf] : [.leftHalf, .topHalf]
+        for direction in directions {
+            if let index = neighbourIndex(of: current, toward: direction, among: displays, yUp: yUp) { return index }
+        }
+        let anyNeighbour = [WindowAction.leftHalf, .rightHalf, .topHalf, .bottomHalf].contains {
+            neighbourIndex(of: current, toward: $0, among: displays, yUp: yUp) != nil
+        }
+        if anyNeighbour { return nil }
+        guard displays.count > 1, let at = displays.firstIndex(of: current) else { return nil }
+        return (at + (forward ? 1 : displays.count - 1)) % displays.count
+    }
+
     private static func same(_ a: CGRect, _ b: CGRect) -> Bool {
         abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance
             && abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance

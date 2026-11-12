@@ -396,11 +396,21 @@ final class StripController: WindowWatcherDelegate {
         }
     }
 
-    private func adopt(_ window: ManagedWindow) {
+    /// `displayID` forces the display (a window just moved there by a shortcut, whose frame may
+    /// still be on its way); otherwise it joins the display it is on.
+    private func adopt(_ window: ManagedWindow, on displayID: String? = nil) {
         guard isRunning, tracked[window.key] == nil, !floating.contains(window.key),
-              let frame = window.frame,
-              let plan = placement(for: window, frame: frame)
+              let frame = window.frame
         else { return }
+        let planned: Placement?
+        if let displayID, let g = geometry(displayID) {
+            // Keeps the size it has, like any window joining a strip.
+            planned = Placement(displayID: displayID, fraction: StripLayout.fraction(forWidth: frame.width, in: g),
+                                rank: nil, height: frame.height < g.usableHeight - 6 ? Double(frame.height) : nil)
+        } else {
+            planned = placement(for: window, frame: frame)
+        }
+        guard let plan = planned else { return }
 
         var state = Tracked(window)
         state.restoreRank = plan.rank
@@ -889,13 +899,42 @@ final class StripController: WindowWatcherDelegate {
         }
     }
 
+    /// The display next to `id` (at `index` in `ids`) in the direction of travel: Next is to the right
+    /// (or below), Previous to the left (or above). nil when there is no display that way.
+    /// Without display frames (a minimal environment) displays are taken in list order.
+    private func adjacentDisplay(of id: String, at index: Int, in ids: [String], forward: Bool) -> String? {
+        let frames = ids.map { environment.displayFrame(for: $0) }
+        guard frames.allSatisfy({ $0 != nil }), let current = frames[index] else {
+            return ids[(index + (forward ? 1 : ids.count - 1)) % ids.count]
+        }
+        guard let found = SnapCycle.displayNeighbourIndex(of: current, forward: forward,
+                                                           among: frames.compactMap { $0 }, yUp: false)
+        else { return nil }
+        return ids[found]
+    }
+
+    /// True when the strip is switched on for a display that is connected right now.
+    func hasEnabledStrip(onDisplay displayID: String) -> Bool {
+        isRunning && isEnabled(display: displayID) && geometry(displayID) != nil
+    }
+
+    /// A shortcut moved a window that is not on a strip onto a display that has one: the window joins
+    /// it there, even if it had been floating or an earlier move off a strip had released it.
+    func displayMoveFinished(windowKey key: String, onDisplay displayID: String) {
+        guard isRunning, tracked[key] == nil, pinned[key] == nil, hasEnabledStrip(onDisplay: displayID),
+              let window = windowSource.window(forKey: key), window.isEligible else { return }
+        floating.remove(key)
+        ejected[key] = nil
+        adopt(window, on: displayID)
+    }
+
     /// Moves a strip window to the next or previous display's strip. Returns false when the strip
     /// is switched off on that display, so the window leaves the strip and is moved normally.
     private func moveToAdjacentDisplay(_ key: String, forward: Bool) -> Bool {
         guard let hit = stripContaining(key), let item = hit.strip.items.first(where: { $0.key == key }) else { return false }
         let ids = environment.displayIDs
         guard ids.count > 1, let index = ids.firstIndex(of: hit.id) else { return true }   // one display: nothing to do
-        let target = ids[(index + (forward ? 1 : ids.count - 1)) % ids.count]
+        guard let target = adjacentDisplay(of: hit.id, at: index, in: ids, forward: forward) else { return true }
         guard isEnabled(display: target), geometry(target) != nil else { return false }
 
         var from = hit.strip

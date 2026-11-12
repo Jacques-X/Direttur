@@ -12,7 +12,7 @@ final class ConfigMigrationTests: XCTestCase {
         var config = ConductorConfig()
         config.version = 2
         let upgraded = try roundTrip(config)
-        XCTAssertEqual(upgraded.version, 6)
+        XCTAssertEqual(upgraded.version, 7)
         XCTAssertFalse(upgraded.strip.enabled, "The strip stays off for upgraded configurations")
         XCTAssertFalse(upgraded.shelf.enabled, "The shelf stays off for upgraded configurations")
     }
@@ -24,7 +24,7 @@ final class ConfigMigrationTests: XCTestCase {
         object.removeValue(forKey: "shelf")
         let old = try JSONSerialization.data(withJSONObject: object)
         let upgraded = try PreferencesStore.decode(old)
-        XCTAssertEqual(upgraded.version, 6)
+        XCTAssertEqual(upgraded.version, 7)
         XCTAssertEqual(upgraded.shelf, ShelfConfig())
     }
 
@@ -48,7 +48,7 @@ final class ConfigMigrationTests: XCTestCase {
 
         let upgraded = try roundTrip(config)
 
-        XCTAssertEqual(upgraded.version, 6)
+        XCTAssertEqual(upgraded.version, 7)
         XCTAssertEqual(Set(upgraded.windows.shortcuts.map(\.action)), WindowShortcut.defaultActions)
         XCTAssertTrue(upgraded.strip.shortcuts.isEmpty)
         XCTAssertNil(upgraded.shelf.shortcut)
@@ -172,7 +172,7 @@ final class ConfigMigrationTests: XCTestCase {
     func testVersionFiveFilesBecomeVersionSixAndKeepTheirShortcuts() throws {
         let data = try versionFiveData(stripShortcuts: StripShortcut.suggested)
         let upgraded = try PreferencesStore.decode(data)
-        XCTAssertEqual(upgraded.version, 6)
+        XCTAssertEqual(upgraded.version, 7)
         XCTAssertEqual(upgraded.strip.shortcuts, StripShortcut.suggested)
         XCTAssertEqual(Set(upgraded.windows.shortcuts.map(\.action)), WindowShortcut.defaultActions)
     }
@@ -210,7 +210,7 @@ final class ConfigMigrationTests: XCTestCase {
             "profiles": try JSONSerialization.jsonObject(with: JSONEncoder().encode([first, second])),
         ] as [String: Any]
         let upgraded = try PreferencesStore.decode(try JSONSerialization.data(withJSONObject: object))
-        XCTAssertEqual(upgraded.version, 6)
+        XCTAssertEqual(upgraded.version, 7)
 
         // Saving writes the one list, so only the active profile's rules survive.
         let saved = try roundTrip(upgraded)
@@ -233,5 +233,41 @@ final class ConfigMigrationTests: XCTestCase {
         let saved = try JSONDecoder().decode(WindowsConfig.self, from: JSONEncoder().encode(windows))
         XCTAssertTrue(saved.quitOnClose)
         XCTAssertEqual(saved.quitOnCloseExcluded, ["com.apple.finder", "com.apple.Music"])
+    }
+
+    // MARK: - Version 7: display moves
+
+    private func hasDisplayMove(_ config: ConductorConfig, _ action: WindowAction, key: String) -> Bool {
+        config.windows.shortcuts.contains {
+            $0.action == action && $0.key == key && Set($0.modifiers) == ["ctrl", "option", "cmd"]
+        }
+    }
+
+    func testVersionSixFilesGainTheDisplayMoveKeys() throws {
+        var config = ConductorConfig()
+        config.version = 6
+        config.windows.shortcuts = []
+        let upgraded = try roundTrip(config)
+        XCTAssertEqual(upgraded.version, 7)
+        XCTAssertTrue(hasDisplayMove(upgraded, .moveToPrevDisplay, key: "left"))
+        XCTAssertTrue(hasDisplayMove(upgraded, .moveToNextDisplay, key: "right"))
+    }
+
+    func testTheDisplayMoveKeysDoNotTakeAKeyThatIsAlreadyBound() throws {
+        var config = ConductorConfig()
+        config.version = 6
+        config.windows.shortcuts = [WindowShortcut(action: .leftHalf, key: "left", modifiers: ["ctrl", "option", "cmd"])]
+        let upgraded = try roundTrip(config)
+        XCTAssertFalse(hasDisplayMove(upgraded, .moveToPrevDisplay, key: "left"))
+        XCTAssertTrue(hasDisplayMove(upgraded, .moveToNextDisplay, key: "right"))
+        XCTAssertEqual(upgraded.windows.shortcuts.filter { $0.key == "left" }.map(\.action), [.leftHalf])
+    }
+
+    func testADisplayMoveBindingKeepsItsKeysWhenTheFileIsLoadedAgain() throws {
+        var config = ConductorConfig()
+        config.windows.shortcuts = [WindowShortcut(action: .moveToNextDisplay, key: "right", modifiers: ["ctrl", "option", "cmd"])]
+        let reloaded = try roundTrip(try roundTrip(config))
+        XCTAssertEqual(reloaded.windows.shortcuts.map(\.action), [.moveToNextDisplay])
+        XCTAssertTrue(hasDisplayMove(reloaded, .moveToNextDisplay, key: "right"))
     }
 }

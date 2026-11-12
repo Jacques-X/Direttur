@@ -423,7 +423,7 @@ final class BindingsTests: XCTestCase {
         object["bindings"] = bindings
         let config = try PreferencesStore.decode(JSONSerialization.data(withJSONObject: object))
 
-        XCTAssertEqual(config.version, 6)
+        XCTAssertEqual(config.version, 7)
         XCTAssertEqual(config.windows.shortcuts.map(\.action), [.leftHalf])
         XCTAssertEqual(config.keyboard.profiles[0].simpleRemaps.count, 1)
         XCTAssertEqual(config.bindings.count, 2)

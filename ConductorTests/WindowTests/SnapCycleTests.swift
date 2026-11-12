@@ -53,4 +53,31 @@ final class SnapCycleTests: XCTestCase {
         XCTAssertEqual(SnapCycle.neighbourIndex(of: right, toward: .leftHalf, among: displays), 0)
         XCTAssertEqual(SnapCycle.opposite(.leftHalf), .rightHalf)
     }
+
+    func testNextAndPreviousDisplayFollowTheArrangement() {
+        let left = CGRect(x: -1600, y: 0, width: 1600, height: 900)
+        let main = CGRect(x: 0, y: 0, width: 1200, height: 900)
+        let displays = [main, left]   // list order would make → go to the display on the left
+        XCTAssertNil(SnapCycle.displayNeighbourIndex(of: main, forward: true, among: displays))
+        XCTAssertEqual(SnapCycle.displayNeighbourIndex(of: main, forward: false, among: displays), 1)
+        XCTAssertEqual(SnapCycle.displayNeighbourIndex(of: left, forward: true, among: displays), 0)
+        XCTAssertNil(SnapCycle.displayNeighbourIndex(of: left, forward: false, among: displays))
+    }
+
+    func testStackedDisplaysUseUpAndDown() {
+        // AX space: larger y is lower down.
+        let top = CGRect(x: 0, y: 0, width: 1200, height: 900)
+        let bottom = CGRect(x: 0, y: 900, width: 1200, height: 900)
+        let displays = [top, bottom]
+        XCTAssertEqual(SnapCycle.displayNeighbourIndex(of: top, forward: true, among: displays, yUp: false), 1)
+        XCTAssertEqual(SnapCycle.displayNeighbourIndex(of: bottom, forward: false, among: displays, yUp: false), 0)
+        XCTAssertNil(SnapCycle.displayNeighbourIndex(of: top, forward: false, among: displays, yUp: false))
+    }
+
+    func testDisplaysThatTouchNowhereFallBackToListOrder() {
+        let a = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let b = CGRect(x: 3000, y: 3000, width: 1000, height: 800)
+        XCTAssertEqual(SnapCycle.displayNeighbourIndex(of: a, forward: true, among: [a, b]), 1)
+        XCTAssertEqual(SnapCycle.displayNeighbourIndex(of: a, forward: false, among: [a, b]), 1)
+    }
 }
