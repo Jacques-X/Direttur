@@ -28,6 +28,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
 
         installTerminationHandlers()
+        migrateDisplayIDs()
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            // A display that was away when the ids changed gets its new id once it is back.
+            Task { @MainActor in
+                StripDisplays.invalidate()
+                self?.migrateDisplayIDs()
+            }
+        }
 
         // Bound every Accessibility call. Without this a hung app can block Conductor's main
         // thread for the system default of about six seconds per call.
@@ -78,6 +87,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// conductor:// links (registered in Info.plist).
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls { LinkRouter.handle(url) }
+    }
+
+    /// Display ids used to be vendor-model-serial; they are the system UUIDs now. Moves the lists of
+    /// switched-off displays over for the displays connected.
+    private func migrateDisplayIDs() {
+        let store = PreferencesStore.shared
+        var config = store.config
+        if config.migrateDisplayIDs(using: StripDisplays.legacyIDMap()) {
+            store.config = config
+            store.persist()
+        }
     }
 
     private func installTerminationHandlers() {

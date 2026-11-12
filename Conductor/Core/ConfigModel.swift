@@ -905,6 +905,23 @@ extension ConductorConfig {
     }
 }
 
+// MARK: - Display ids
+
+extension ConductorConfig {
+    /// Replaces old display ids (vendor-model-serial) in the lists of switched-off displays with the
+    /// displays' current ids (see `StripDisplays.legacyIDMap`). Returns true when something changed.
+    @discardableResult
+    mutating func migrateDisplayIDs(using map: [String: String]) -> Bool {
+        guard !map.isEmpty else { return false }
+        var changed = false
+        let stripList = StripDisplays.migrated(strip.disabledDisplays, using: map)
+        if stripList != strip.disabledDisplays { strip.disabledDisplays = stripList; changed = true }
+        let shelfList = StripDisplays.migrated(shelf.disabledDisplays, using: map)
+        if shelfList != shelf.disabledDisplays { shelf.disabledDisplays = shelfList; changed = true }
+        return changed
+    }
+}
+
 // MARK: - Version 5: fewer shortcuts
 
 extension ConductorConfig {

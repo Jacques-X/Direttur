@@ -98,9 +98,8 @@ final class ConvertController {
 
     private var isFileDrag: Bool {
         guard NSEvent.pressedMouseButtons & 1 != 0 else { return false }
-        let pasteboard = NSPasteboard(name: .drag)
-        return pasteboard.changeCount != changeCountAtMouseDown
-            && (pasteboard.types ?? []).contains(.fileURL)
+        let drag = DragPasteboard.current()
+        return drag.changeCount != changeCountAtMouseDown && drag.hasFiles
     }
 
     private func mouseDown() {

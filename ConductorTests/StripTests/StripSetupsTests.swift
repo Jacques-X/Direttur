@@ -52,4 +52,29 @@ final class StripSetupsTests: XCTestCase {
         XCTAssertNotNil(snapshot.layout(forSetup: "anything"), "A version 1 layout counts for whatever is connected")
         XCTAssertTrue(snapshot.setups.isEmpty)
     }
+
+    // MARK: - Display id migration
+
+    func testMigratedKeyReplacesOldIdsAndSortsAgain() {
+        let map = ["old-b": "UUID-A", "old-a": "UUID-Z"]
+        XCTAssertEqual(StripSetups.migratedKey("old-a+old-b", using: map), "UUID-A+UUID-Z")
+        XCTAssertEqual(StripSetups.migratedKey("keep", using: map), "keep")
+        XCTAssertEqual(StripSetups.migratedKey("", using: map), "")
+    }
+
+    func testSnapshotMigrationRenamesDisplaysAndSetups() {
+        let state = StripSnapshot.DisplayState(items: [item("a")], offset: 0)
+        let snapshot = StripSnapshot(displays: ["old": state], setup: "old",
+                                     setups: ["old": ["old": state], "other+old": ["other": state]])
+        let moved = snapshot.migratingDisplayIDs(["old": "NEW"])
+        XCTAssertEqual(Array(moved.displays.keys), ["NEW"])
+        XCTAssertEqual(moved.setup, "NEW")
+        XCTAssertEqual(Set(moved.setups.keys), ["NEW", "NEW+other"])
+        XCTAssertEqual(snapshot.migratingDisplayIDs([:]), snapshot)
+    }
+
+    func testMigratedDisplayListKeepsOrderAndDropsDuplicates() {
+        let map = ["old1": "N1", "old2": "N1"]
+        XCTAssertEqual(StripDisplays.migrated(["old1", "x", "old2"], using: map), ["N1", "x"])
+    }
 }

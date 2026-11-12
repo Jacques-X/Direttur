@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import QuartzCore
 
 /// A window the strip can place. A protocol so the controller logic can be tested with fakes.
 protocol ManagedWindow: AnyObject {
@@ -80,10 +81,43 @@ final class AXManagedWindow: ManagedWindow {
 
     // MARK: - Actions
 
+    /// A window whose app does not answer makes every Accessibility call wait for the full timeout, which
+    /// would stall a glide at one frame per timeout. After a failed call the window is skipped for a
+    /// moment, and the latest position is applied once it answers again.
+    private var unresponsiveUntil: CFTimeInterval = 0
+    private var pendingOrigin: CGPoint?
+    private var retryScheduled = false
+
     func setPosition(_ origin: CGPoint) {
+        let now = CACurrentMediaTime()
+        if now < unresponsiveUntil {
+            pendingOrigin = origin
+            scheduleRetry()
+            return
+        }
+        pendingOrigin = nil
         var point = origin
         guard let value = AXValueCreate(.cgPoint, &point) else { return }
-        _ = AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, value)
+        let result = AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, value)
+        if result == .cannotComplete {
+            unresponsiveUntil = now + 1.0
+            pendingOrigin = origin
+            scheduleRetry()
+        }
+    }
+
+    private func scheduleRetry() {
+        guard !retryScheduled else { return }
+        retryScheduled = true
+        let delay = max(0.05, unresponsiveUntil - CACurrentMediaTime())
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.retryScheduled = false
+            if let origin = self.pendingOrigin {
+                self.pendingOrigin = nil
+                self.setPosition(origin)
+            }
+        }
     }
 
     func setFrame(_ frame: CGRect) {

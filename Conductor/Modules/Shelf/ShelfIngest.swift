@@ -71,3 +71,31 @@ enum ShelfIngest {
         return (pasteboard.types ?? []).contains { accepted.contains($0) }
     }
 }
+
+/// What is on the drag pasteboard, worked out once per drag. The shelf and drag-to-convert both ask on
+/// every drag event of every drag anywhere (window moves, text selection), so the answer is kept until
+/// the pasteboard changes.
+@MainActor
+enum DragPasteboard {
+
+    struct Info {
+        let changeCount: Int
+        /// Files are being dragged.
+        let hasFiles: Bool
+        /// Something the shelf can take (files, links, text, images).
+        let hasDroppableContent: Bool
+    }
+
+    private static var cached: Info?
+
+    static func current() -> Info {
+        let pasteboard = NSPasteboard(name: .drag)
+        let count = pasteboard.changeCount
+        if let cached, cached.changeCount == count { return cached }
+        let info = Info(changeCount: count,
+                        hasFiles: (pasteboard.types ?? []).contains(.fileURL),
+                        hasDroppableContent: ShelfIngest.hasDroppableContent(pasteboard))
+        cached = info
+        return info
+    }
+}

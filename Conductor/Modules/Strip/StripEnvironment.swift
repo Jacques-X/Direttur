@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import QuartzCore
 
 /// Where the strip's windows come from. `WindowWatcher` follows real windows through
 /// Accessibility; tests use a fake.
@@ -20,6 +21,9 @@ extension WindowWatcher: WindowSource {}
 extension StripEnvironment {
     func otherDisplayFrames(excluding displayID: String) -> [CGRect] { [] }
     func displayFrame(for displayID: String) -> CGRect? { nil }
+    var legacyDisplayIDs: [String: String] { [:] }
+    func refreshDisplays() {}
+    func isOnCurrentSpace(windowKey: String) -> Bool { true }
 }
 
 /// What the strip needs to know about displays and focus. All geometry is in AX space
@@ -40,6 +44,13 @@ protocol StripEnvironment: AnyObject {
     /// The full frame of a display (AX space), so "next display" can follow how displays are arranged.
     /// nil when unknown; then displays are taken in list order.
     func displayFrame(for displayID: String) -> CGRect?
+    /// Old display ids (before display UUIDs) of the connected displays, mapped to their current ids.
+    var legacyDisplayIDs: [String: String] { get }
+    /// The displays changed: forget anything remembered about them.
+    func refreshDisplays()
+    /// False for a window that lives on another Space. Those are not adopted: focusing one would
+    /// switch Spaces.
+    func isOnCurrentSpace(windowKey: String) -> Bool
     /// The window that has keyboard focus, as a strip key.
     func focusedWindowKey() -> String?
     /// The focused window of one app, as a strip key.
@@ -51,8 +62,28 @@ protocol StripEnvironment: AnyObject {
 final class SystemStripEnvironment: StripEnvironment {
 
     var displayIDs: [String] {
-        let screens = NSScreen.screens
-        return screens.map { StripDisplays.id(for: $0, among: screens) }
+        StripDisplays.entries.map(\.id)
+    }
+
+    var legacyDisplayIDs: [String: String] { StripDisplays.legacyIDMap() }
+
+    func refreshDisplays() { StripDisplays.invalidate() }
+
+    func isOnCurrentSpace(windowKey: String) -> Bool {
+        guard let number = OverviewThumbnails.windowNumber(forKey: windowKey) else { return true }
+        return Self.onScreenWindowNumbers().contains(number)
+    }
+
+    /// The window numbers of every window on screen now (that is, on the current Space), cached for a
+    /// moment because a rescan asks about many windows in a row.
+    private static var onScreenCache: (numbers: Set<CGWindowID>, at: CFTimeInterval)?
+    private static func onScreenWindowNumbers() -> Set<CGWindowID> {
+        let now = CACurrentMediaTime()
+        if let cache = onScreenCache, now - cache.at < 0.3 { return cache.numbers }
+        let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
+        let numbers = Set(list.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value })
+        onScreenCache = (numbers, now)
+        return numbers
     }
 
     func geometry(for displayID: String, config: StripConfig) -> StripLayout.Geometry? {
@@ -61,15 +92,17 @@ final class SystemStripEnvironment: StripEnvironment {
     }
 
     func displayID(containing rect: CGRect) -> String {
-        StripDisplays.id(for: ScreenHelper.screen(containingAXRect: rect))
+        let entries = StripDisplays.entries
+        func overlap(_ frame: CGRect) -> CGFloat {
+            let i = frame.intersection(rect)
+            return i.isNull ? 0 : i.width * i.height
+        }
+        // The display holding most of the rect (the menu-bar display if none does).
+        return entries.max { overlap($0.frame) < overlap($1.frame) }?.id ?? entries.first?.id ?? ""
     }
 
     func displayID(at point: CGPoint) -> String? {
-        let screens = NSScreen.screens
-        guard let screen = screens.first(where: { ScreenHelper.quartzToAX(rect: $0.frame).contains(point) }) else {
-            return nil
-        }
-        return StripDisplays.id(for: screen, among: screens)
+        StripDisplays.entries.first { $0.frame.contains(point) }?.id
     }
 
     var mouseLocation: CGPoint {
@@ -78,26 +111,23 @@ final class SystemStripEnvironment: StripEnvironment {
     }
 
     func parkingOrigin(on displayID: String, windowSize size: CGSize) -> CGPoint {
-        let screens = NSScreen.screens
-        guard let screen = StripDisplays.screen(withID: displayID) else {
+        let entries = StripDisplays.entries
+        guard let entry = entries.first(where: { $0.id == displayID }) else {
             return CGPoint(x: 0, y: StripDisplays.parkingY)
         }
         return StripLayout.parkingOrigin(
-            in: ScreenHelper.quartzToAX(rect: screen.visibleFrame),
+            in: entry.visibleFrame,
             windowSize: size,
-            otherDisplays: screens.filter { $0 != screen }.map { ScreenHelper.quartzToAX(rect: $0.frame) },
+            otherDisplays: entries.filter { $0.id != displayID }.map(\.frame),
             fallbackY: StripDisplays.parkingY)
     }
 
     func otherDisplayFrames(excluding displayID: String) -> [CGRect] {
-        let screens = NSScreen.screens
-        return screens
-            .filter { StripDisplays.id(for: $0, among: screens) != displayID }
-            .map { ScreenHelper.quartzToAX(rect: $0.frame) }
+        StripDisplays.entries.filter { $0.id != displayID }.map(\.frame)
     }
 
     func displayFrame(for displayID: String) -> CGRect? {
-        StripDisplays.screen(withID: displayID).map { ScreenHelper.quartzToAX(rect: $0.frame) }
+        StripDisplays.entries.first { $0.id == displayID }?.frame
     }
 
     func focusedWindowKey() -> String? {

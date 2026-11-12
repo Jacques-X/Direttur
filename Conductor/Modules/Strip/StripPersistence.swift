@@ -32,6 +32,21 @@ struct StripSnapshot: Codable, Equatable {
         setups = try c.decodeIfPresent([String: [String: DisplayState]].self, forKey: .setups) ?? [:]
     }
 
+    /// The same layout with old display ids (vendor-model-serial) replaced by their current ones, in the
+    /// display keys, the setup keys and the setup names. Ids that are not in `map` are kept as they are.
+    func migratingDisplayIDs(_ map: [String: String]) -> StripSnapshot {
+        guard !map.isEmpty else { return self }
+        func states(_ old: [String: DisplayState]) -> [String: DisplayState] {
+            Dictionary(old.map { (map[$0.key] ?? $0.key, $0.value) }, uniquingKeysWith: { first, _ in first })
+        }
+        var copy = self
+        copy.displays = states(displays)
+        copy.setup = setup.map { StripSetups.migratedKey($0, using: map) }
+        copy.setups = Dictionary(setups.map { (StripSetups.migratedKey($0.key, using: map), states($0.value)) },
+                                 uniquingKeysWith: { first, _ in first })
+        return copy
+    }
+
     /// The saved layout for a display setup: the main layout when it was saved on that setup (or
     /// in a version 1 file, which only ever had one), else that setup's entry in `setups`.
     func layout(forSetup key: String) -> [String: DisplayState]? {
@@ -46,6 +61,12 @@ enum StripSetups {
     /// A display setup is identified by which displays are connected.
     static func key(for displayIDs: [String]) -> String {
         displayIDs.sorted().joined(separator: "+")
+    }
+
+    /// A setup key with old display ids replaced by their current ones (and sorted again).
+    static func migratedKey(_ key: String, using map: [String: String]) -> String {
+        guard !key.isEmpty else { return key }
+        return Self.key(for: key.split(separator: "+").map { map[String($0)] ?? String($0) })
     }
 
     /// Rearranges the strips for a display setup that has a saved layout.

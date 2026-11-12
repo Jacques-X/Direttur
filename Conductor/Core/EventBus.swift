@@ -407,6 +407,7 @@ final class EventBus: ObservableObject {
                         guard let self else { return }
                         self.stop()
                         self.failureMessage = "Input processing stopped. Check permissions and retry."
+                        NotificationCenter.default.post(name: .eventTapFailed, object: nil)
                     }
                 }
             }

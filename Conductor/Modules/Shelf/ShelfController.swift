@@ -213,9 +213,8 @@ final class ShelfController {
 
     private func handleMouseDragged() {
         guard !isPaused else { return }
-        let pasteboard = NSPasteboard(name: .drag)
-        detector.mouseDragged(changeCount: pasteboard.changeCount,
-                              hasDroppableContent: ShelfIngest.hasDroppableContent(pasteboard))
+        let drag = DragPasteboard.current()
+        detector.mouseDragged(changeCount: drag.changeCount, hasDroppableContent: drag.hasDroppableContent)
         guard detector.isActive else { return }
         // Dragging something droppable: the click that started it doesn't close the open tray.
         closeOnRelease = false

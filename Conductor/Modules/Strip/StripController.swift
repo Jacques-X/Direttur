@@ -101,6 +101,10 @@ final class StripController: WindowWatcherDelegate {
     /// The last layout of each display setup (see `StripSetups`), and the setup connected now.
     private var savedSetups: [String: [String: StripSnapshot.DisplayState]] = [:]
     private var currentSetupKey = ""
+    /// What the displays looked like at the last layout (ids, frames, visible areas), and the pending
+    /// debounced reaction to a change of screen parameters.
+    private var displaySignature: [String] = []
+    private var screensWork: DispatchWorkItem?
 
     private var interactiveDisplay: String?
     private var settleWork: DispatchWorkItem?
@@ -159,10 +163,12 @@ final class StripController: WindowWatcherDelegate {
         windowSource.delegate = self
         // Restore the layout saved for the displays connected now (falling back to the last one saved).
         currentSetupKey = StripSetups.key(for: environment.displayIDs)
-        let saved = persistence.load()
+        // Layouts saved with the old display ids (before UUIDs) are moved over to the current ids.
+        let saved = persistence.load().map { $0.migratingDisplayIDs(environment.legacyDisplayIDs) }
         savedSetups = saved?.setups ?? [:]
         restorePlan = saved.map { RestorePlan(snapshot: StripSnapshot(displays: $0.layout(forSetup: currentSetupKey) ?? $0.displays)) }
 
+        displaySignature = currentDisplaySignature()
         adoptInitial(windowSource.start())
         ensureStripsForConnectedDisplays()
 
@@ -173,7 +179,7 @@ final class StripController: WindowWatcherDelegate {
 
         observers.append((NotificationCenter.default, NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.screensChanged() }))
+        ) { [weak self] _ in self?.scheduleScreensChanged() }))
         observers.append((NSWorkspace.shared.notificationCenter, NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -262,6 +268,8 @@ final class StripController: WindowWatcherDelegate {
         focusRevealWork?.cancel()
         activationWork?.cancel()
         activationWork = nil
+        screensWork?.cancel()
+        screensWork = nil
         ownRaiseAt.removeAll()
         animators.values.forEach { $0.cancel() }
         animators.removeAll()
@@ -498,8 +506,14 @@ final class StripController: WindowWatcherDelegate {
 
     private func rescan() {
         guard isRunning else { return }
-        for window in windowSource.rescan() { adopt(window) }
-        for window in windowSource.allWindows where tracked[window.key] == nil && !floating.contains(window.key) {
+        // Only windows on the current Space join: those of other Spaces would stay on the strip, and
+        // focusing one would switch Spaces.
+        for window in windowSource.rescan() where environment.isOnCurrentSpace(windowKey: window.key) {
+            adopt(window)
+        }
+        for window in windowSource.allWindows
+        where tracked[window.key] == nil && !floating.contains(window.key)
+            && environment.isOnCurrentSpace(windowKey: window.key) {
             adopt(window)
         }
     }
@@ -1182,7 +1196,11 @@ final class StripController: WindowWatcherDelegate {
         }
     }
 
+    /// The display keyboard actions apply to: where the focused window is, else the display under
+    /// the pointer, else where the last strip window was focused (which can be out of date).
     private func activeDisplayID() -> String? {
+        if let key = environment.focusedWindowKey(), let hit = stripContaining(key) { return hit.id }
+        if let id = environment.displayID(at: environment.mouseLocation), strips[id] != nil { return id }
         if let key = lastFocusedKey, let hit = stripContaining(key) { return hit.id }
         return displayIDUnderMouse()
     }
@@ -1362,13 +1380,16 @@ final class StripController: WindowWatcherDelegate {
 
     // MARK: - Overview
 
-    private func toggleOverview() {
+    /// `onPointerDisplay`: a trackpad swipe, which (like sideways swipes and modifier-scrolling) acts on
+    /// the display under the pointer, not on wherever a window was last focused.
+    private func toggleOverview(onPointerDisplay: Bool = false) {
         if overview.isOpen {
             overview.close()
             return
         }
         syncFocusFromSystem()
-        guard let id = activeDisplayID(), let strip = strips[id], !strip.items.isEmpty,
+        let pointerID = onPointerDisplay ? gestureDisplayID(at: environment.mouseLocation) : nil
+        guard let id = pointerID ?? activeDisplayID(), let strip = strips[id], !strip.items.isEmpty,
               let screen = environment.screen(for: id) else { return }
 
         var items: [OverviewController.Item] = []
@@ -1481,7 +1502,7 @@ final class StripController: WindowWatcherDelegate {
                 interactiveDisplay = nil
                 settle(id, velocity: 0)
             }
-            if up && config.overviewGesture { toggleOverview() }
+            if up && config.overviewGesture { toggleOverview(onPointerDisplay: true) }
 
         case .began:
             guard config.swipe.enabled else { return }
@@ -1550,11 +1571,37 @@ final class StripController: WindowWatcherDelegate {
     /// `followUp`: the second pass a moment later (see below).
     func screensChanged(followUp: Bool = false) {
         guard isRunning else { return }
+        environment.refreshDisplays()
+
+        // Nothing changed (macOS posts this for many reasons): leave everything alone. When only the
+        // usable area of a display changed (Dock or menu bar shown or hidden, a resolution change that
+        // keeps the layout), the windows glide to their new sizes instead of a full re-layout.
+        if !followUp {
+            let signature = currentDisplaySignature()
+            if signature == displaySignature { return }
+            let before = displaySignature.map { $0.split(separator: "|", maxSplits: 2).prefix(2).joined(separator: "|") }
+            let after = signature.map { $0.split(separator: "|", maxSplits: 2).prefix(2).joined(separator: "|") }
+            displaySignature = signature
+            if before == after {
+                for id in strips.keys {
+                    reveal(id)
+                    render(id, animated: true)
+                }
+                return
+            }
+        }
+        displaySignature = currentDisplaySignature()
+
         let connected = environment.displayIDs
         let valid = Set(connected)
 
         // A different set of displays: remember the layout of the setup we are leaving, and if the
         // new one was seen before, put every window back where it was on it.
+        // A setup saved with old display ids is found under its current ids once its displays are back.
+        let legacy = environment.legacyDisplayIDs
+        if !legacy.isEmpty, !savedSetups.isEmpty {
+            savedSetups = StripSnapshot(displays: [:], setups: savedSetups).migratingDisplayIDs(legacy).setups
+        }
         let newSetup = StripSetups.key(for: connected)
         if newSetup != currentSetupKey {
             if !currentSetupKey.isEmpty { savedSetups[currentSetupKey] = currentLayout() }
@@ -1595,6 +1642,24 @@ final class StripController: WindowWatcherDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                 self?.screensChanged(followUp: true)
             }
+        }
+    }
+
+    /// Display changes arrive in bursts (unplugging one monitor can post several notifications), so
+    /// the reaction waits until they stop.
+    private func scheduleScreensChanged() {
+        screensWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.screensChanged() }
+        screensWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    /// One line per display: "id|frame|usable area".
+    private func currentDisplaySignature() -> [String] {
+        environment.displayIDs.map { id in
+            let frame = environment.displayFrame(for: id).map { "\($0)" } ?? "?"
+            let usable = geometry(id).map { "\($0.viewport)" } ?? "?"
+            return "\(id)|\(frame)|\(usable)"
         }
     }
 
