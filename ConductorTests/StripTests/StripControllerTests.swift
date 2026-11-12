@@ -851,4 +851,67 @@ final class WindowRescueTests: XCTestCase {
         XCTAssertFalse(controller.isManaged(windowKey: "b"))
     }
 
+    // MARK: - App activation (Dock click, Cmd-Tab)
+
+    private func pump(_ seconds: TimeInterval = 0.3) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    func testActivatingAnAppFollowsItsFocusedWindowWithoutRaisingIt() {
+        let (_, _, c) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        environment.focused = "c"
+        controller.appActivated(pid: 2, bundleId: "com.example.other")
+        pump()
+
+        XCTAssertEqual(controller.focusedKey(onDisplay: "main"), "c")
+        XCTAssertEqual(c.raiseCount, 0, "The app already raised its own window")
+        XCTAssertTrue(FakeEnvironment.viewport.intersects(c.frame!))
+    }
+
+    func testActivatingAnAppWhoseFocusedWindowIsNotOnTheStripDoesNothing() {
+        let (a, _, _) = openThree()
+        let controller = makeController()
+        controller.start()
+        let before = a.frame
+
+        environment.focused = "dialog"          // a new window or a dialog the strip does not know
+        controller.appActivated(pid: 2, bundleId: "com.example.app")   // the same app owns a, b and c
+        pump()
+
+        XCTAssertEqual(controller.focusedKey(onDisplay: "main"), "a")
+        XCTAssertEqual(a.frame, before)
+        XCTAssertEqual([a].map(\.raiseCount), [0])
+    }
+
+    func testAnActivationConductorCausedIsIgnored() {
+        _ = openThree()
+        let controller = makeController()
+        controller.start()
+
+        controller.perform(.focusRight)              // raises "b" and so activates its app
+        XCTAssertEqual(controller.focusedKey(onDisplay: "main"), "b")
+        environment.focused = "a"                    // the app has not updated its focused window yet
+        controller.appActivated(pid: 1, bundleId: "com.example.app")
+        pump()
+
+        XCTAssertEqual(controller.focusedKey(onDisplay: "main"), "b")
+    }
+
+    func testSeveralActivationsInARowOnlyScrollOnce() {
+        let (_, _, c) = openThree()
+        let controller = makeController()
+        controller.start()
+        environment.focused = "c"
+
+        controller.appActivated(pid: 2, bundleId: "com.example.app")
+        controller.watcher(source, windowFocused: "c")
+        controller.appActivated(pid: 2, bundleId: "com.example.app")
+        pump()
+
+        XCTAssertEqual(controller.focusedKey(onDisplay: "main"), "c")
+        XCTAssertEqual(c.raiseCount, 0)
+    }
 }

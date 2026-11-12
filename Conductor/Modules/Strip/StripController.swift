@@ -88,6 +88,9 @@ final class StripController: WindowWatcherDelegate {
     /// app's own choice of next window would cause.
     private var focusRevealWork: DispatchWorkItem?
     private var ignoreFocusRevealUntil: CFTimeInterval = 0
+    /// When Conductor last raised a window of each app (by pid), and the pending app-activation handler.
+    private var ownRaiseAt: [pid_t: CFTimeInterval] = [:]
+    private var activationWork: DispatchWorkItem?
     private let overview = OverviewController()
     private let thumbnails = OverviewThumbnails()
     private var overviewDisplay: String?
@@ -180,7 +183,7 @@ final class StripController: WindowWatcherDelegate {
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self?.appActivated(app) }
+            self?.scheduleActivation(app)
         }))
 
         overview.onSelect = { [weak self] key in self?.overviewSelected(key) }
@@ -190,24 +193,63 @@ final class StripController: WindowWatcherDelegate {
         updateSwipe()
     }
 
-    private func appActivated(_ app: NSRunningApplication) {
+    /// How long after Conductor raises one of an app's windows an activation of that app is taken as
+    /// the echo of that raise (and ignored).
+    private static let ownRaiseEcho: CFTimeInterval = 0.7
+
+    /// Raises a window and remembers it, so the activation this causes is not mistaken for the user
+    /// clicking the app in the Dock.
+    private func raiseWindow(_ window: ManagedWindow) {
+        ownRaiseAt[window.pid] = CACurrentMediaTime()
+        window.raise()
+    }
+
+    private func raiseWindow(_ key: String) {
+        if let window = tracked[key]?.window { raiseWindow(window) }
+    }
+
+    /// An app became active (Dock click, Cmd-Tab, a window opening). Several can follow each other,
+    /// so only the last one counts, and it waits a moment for the app to settle on its focused window.
+    private func scheduleActivation(_ app: NSRunningApplication) {
+        activationWork?.cancel()
+        let pid = app.processIdentifier
+        let bundle = app.bundleIdentifier
+        let work = DispatchWorkItem { [weak self] in self?.appActivated(pid: pid, bundleId: bundle) }
+        activationWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+    }
+
+    /// Internal for tests.
+    func appActivated(pid: pid_t, bundleId: String?) {
         guard isRunning, interactiveDisplay == nil else { return }
         keepPinnedOnTop()
-        var key: String?
-        if let candidate = environment.focusedWindowKey(pid: app.processIdentifier), tracked[candidate] != nil {
-            key = candidate
+        let now = CACurrentMediaTime()
+        // Activations Conductor caused itself (a swipe, a focus shortcut) already put the strip where
+        // it should be; reacting again can scroll it back.
+        if let at = ownRaiseAt[pid], now - at < Self.ownRaiseEcho { return }
+        guard now >= ignoreFocusRevealUntil else { return }
+
+        if let focused = environment.focusedWindowKey(pid: pid) {
+            // The app knows which window is focused: follow that one, and only if it is on the strip.
+            // A window not adopted yet, a dialog, a pinned or floating window: leave the strip alone.
+            guard tracked[focused] != nil, let hit = stripContaining(focused) else { return }
+            lastFocusedKey = focused
+            strips[hit.id]?.focusedKey = focused
+            scheduleFocusReveal(focused)
+            return
         }
-        if key == nil, let bundle = app.bundleIdentifier {
-            // No usable focused window (it may be parked off-screen): use the app's last or first strip window.
-            let mine = strips.values.flatMap(\.items).filter { $0.bundleId == bundle && tracked[$0.key] != nil }
-            key = mine.first(where: { $0.key == lastFocusedKey })?.key ?? mine.first?.key
-        }
-        guard let key, let hit = stripContaining(key) else { return }
+
+        // No focused window at all (its window may be parked off-screen): use the app's last or
+        // first strip window, and bring it forward.
+        guard let bundle = bundleId else { return }
+        let mine = strips.values.flatMap(\.items).filter { $0.bundleId == bundle && tracked[$0.key] != nil }
+        guard let key = mine.first(where: { $0.key == lastFocusedKey })?.key ?? mine.first?.key,
+              let hit = stripContaining(key) else { return }
         lastFocusedKey = key
         strips[hit.id]?.focusedKey = key
         reveal(hit.id)
         render(hit.id, animated: true)
-        tracked[key]?.window.raise()
+        raiseWindow(key)
     }
 
     func stop() {
@@ -216,6 +258,9 @@ final class StripController: WindowWatcherDelegate {
         isRunning = false
         settleWork?.cancel()
         focusRevealWork?.cancel()
+        activationWork?.cancel()
+        activationWork = nil
+        ownRaiseAt.removeAll()
         animators.values.forEach { $0.cancel() }
         animators.removeAll()
         swipe.stop()
@@ -689,13 +734,13 @@ final class StripController: WindowWatcherDelegate {
             guard let key = strip.moveFocus(by: action == .focusLeft ? -1 : 1) else { return }
             strips[displayID] = strip
             lastFocusedKey = key
-            tracked[key]?.window.raise()
+            raiseWindow(key)
 
         case .jumpToFirst, .jumpToLast:
             guard let key = (action == .jumpToFirst ? strip.focusFirst() : strip.focusLast()) else { return }
             strips[displayID] = strip
             lastFocusedKey = key
-            tracked[key]?.window.raise()
+            raiseWindow(key)
 
         case .moveLeft, .moveRight:
             guard strip.moveFocusedWindow(by: action == .moveLeft ? -1 : 1) else { return }
@@ -949,7 +994,7 @@ final class StripController: WindowWatcherDelegate {
             reveal(id)
             render(id, animated: true)
         }
-        tracked[key]?.window.raise()
+        raiseWindow(key)
         persistSoon()
         return true
     }
@@ -1021,7 +1066,7 @@ final class StripController: WindowWatcherDelegate {
         lastFocusedKey = key
         reveal(saved.displayID)
         render(saved.displayID, animated: true)
-        window.raise()
+        raiseWindow(window)
         persistSoon()
         return true
     }
@@ -1081,13 +1126,13 @@ final class StripController: WindowWatcherDelegate {
             strips[hit.id]?.focusedKey = back
             reveal(hit.id)
             render(hit.id, animated: true)
-            tracked[back]?.window.raise()
+            raiseWindow(back)
             return
         }
 
         if let focused, tracked[focused] != nil { recallReturnKey = focused }
         for key in pinOrder.dropLast() { pinned[key]?.raiseKeepingFocus() }
-        window.raise()
+        raiseWindow(window)
     }
 
     /// Raises every pinned window above whatever was just brought forward. Debounced, and it does
@@ -1173,7 +1218,7 @@ final class StripController: WindowWatcherDelegate {
             lastFocusedKey = neighbour.key
             // The focus change this causes must not scroll the strip anywhere else.
             ignoreFocusRevealUntil = now + 0.6
-            tracked[neighbour.key]?.window.raise()
+            raiseWindow(neighbour.key)
         }
     }
 
@@ -1189,7 +1234,13 @@ final class StripController: WindowWatcherDelegate {
             strips[hit.id]?.focusedKey = key
             return
         }
-        // Scroll a moment later, so a window close reported right after can cancel it.
+        scheduleFocusReveal(key)
+    }
+
+    /// Scrolls the strip to a focused window a moment later, so a window close reported right after
+    /// can cancel it. Focus notifications and app activations both end up here, so one change of
+    /// focus scrolls and renders once.
+    private func scheduleFocusReveal(_ key: String) {
         focusRevealWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.isRunning, self.lastFocusedKey == key,
@@ -1335,7 +1386,7 @@ final class StripController: WindowWatcherDelegate {
         strips[hit.id]?.focusedKey = key
         reveal(hit.id)
         render(hit.id, animated: true)
-        tracked[key]?.window.raise()
+        raiseWindow(key)
         keepPinnedOnTop()
         persistSoon()
     }
@@ -1474,7 +1525,7 @@ final class StripController: WindowWatcherDelegate {
             lastFocusedKey = key
             // The focus notification this causes must not scroll the strip away from the snapped spot.
             ignoreFocusRevealUntil = CACurrentMediaTime() + 0.8
-            tracked[key]?.window.raise()
+            raiseWindow(key)
         }
         persistSoon()
     }
