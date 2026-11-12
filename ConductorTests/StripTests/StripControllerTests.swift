@@ -240,10 +240,7 @@ final class StripControllerTests: XCTestCase {
         let controller = makeController()
         controller.start()
 
-        // Our own moves are ignored for a moment; wait that out, as a real user would.
-        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
         a.frame!.size.width = 400
-        source.delegate?.watcher(source, windowChanged: "a")
         controller.userInteractionEnded()
 
         let g = environment.geometry(for: "main", config: controller.config)!
@@ -255,12 +252,10 @@ final class StripControllerTests: XCTestCase {
         let (a, _, _) = openThree()
         let controller = makeController()      // a screen per window (the default)
         controller.start()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
         // Drag "a" towards the top-left of its own space.
         let placed = CGPoint(x: 20, y: 30)
         a.frame!.origin = placed
-        source.delegate?.watcher(source, windowChanged: "a")
         controller.userInteractionEnded()
 
         XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["a", "b", "c"], "Not reordered")
@@ -913,5 +908,48 @@ final class WindowRescueTests: XCTestCase {
 
         XCTAssertEqual(controller.focusedKey(onDisplay: "main"), "c")
         XCTAssertEqual(c.raiseCount, 0)
+    }
+
+    // MARK: - Drag detection (compared at mouse-up)
+
+    func testAClickThatMovesNothingChangesNothing() {
+        let (a, b, _) = openThree()
+        let controller = makeController()
+        controller.start()
+        let before = [a.frame, b.frame]
+        let order = controller.windowKeys(onDisplay: "main")
+
+        controller.userInteractionEnded()      // e.g. a Dock click: the focused window is where the strip put it
+
+        XCTAssertEqual([a.frame, b.frame], before)
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), order)
+        let saved = controller.snapshot().displays["main"]!.items.first { $0.key == "a" }!
+        XCTAssertNil(saved.anchorX, "A click must not pin the window to a spot in its space")
+    }
+
+    func testAnAppsOwnMoveOfAnotherWindowIsNotADrag() {
+        let (_, b, _) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        // "b" is not the focused window; only the focused one can have been dragged.
+        b.frame!.origin = CGPoint(x: 5, y: 5)
+        controller.userInteractionEnded()
+
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["a", "b", "c"])
+    }
+
+    func testNothingIsReadAsADragRightAfterDisplaysChange() {
+        let (a, _, _) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        environment.displays.append((id: "side", frame: CGRect(x: 1000, y: 0, width: 800, height: 600)))
+        controller.screensChanged(followUp: true)
+        a.frame!.origin = CGPoint(x: 1100, y: 100)      // macOS shuffled it onto the new display
+        controller.userInteractionEnded()
+
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["a", "b", "c"])
+        XCTAssertEqual(controller.windowKeys(onDisplay: "side"), [])
     }
 }

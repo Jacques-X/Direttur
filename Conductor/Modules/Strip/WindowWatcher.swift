@@ -5,8 +5,6 @@ protocol WindowWatcherDelegate: AnyObject {
     func watcher(_ watcher: WindowSource, windowAppeared window: ManagedWindow)
     func watcher(_ watcher: WindowSource, windowGone key: String)
     func watcher(_ watcher: WindowSource, windowFocused key: String)
-    /// A window moved or resized (this includes moves made by the strip itself).
-    func watcher(_ watcher: WindowSource, windowChanged key: String)
 }
 
 /// Follows windows across all running apps using Accessibility observers.
@@ -140,8 +138,6 @@ final class WindowWatcher {
         if let observer = observers[window.pid] {
             let windowNotifications = [
                 kAXUIElementDestroyedNotification,
-                kAXWindowMovedNotification,
-                kAXWindowResizedNotification,
                 kAXWindowMiniaturizedNotification,
                 kAXWindowDeminiaturizedNotification,
             ]
@@ -170,8 +166,7 @@ final class WindowWatcher {
         watcher.handle(element: element, notification: notification as String)
     }
 
-    /// The key of a window we already track. Called for every move and resize notification, which
-    /// the strip triggers once per window per animation frame, so it must not scan every window.
+    /// The key of a window we already track. It must not scan every window on the fast path.
     private func knownKey(for element: AXUIElement) -> String? {
         // Fast path: the window's id is its key.
         let key = WindowMover.shared.windowIdentifier(of: element)
@@ -224,11 +219,6 @@ final class WindowWatcher {
         case kAXWindowDeminiaturizedNotification:
             if let window = register(element) {
                 delegate?.watcher(self, windowAppeared: window)
-            }
-
-        case kAXWindowMovedNotification, kAXWindowResizedNotification:
-            if let key = knownKey(for: element) {
-                delegate?.watcher(self, windowChanged: key)
             }
 
         default:

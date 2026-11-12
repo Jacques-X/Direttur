@@ -44,10 +44,10 @@ final class StripController: WindowWatcherDelegate {
         var layoutOrigin: CGPoint?
         /// Scrolled out of view and parked below the lowest display.
         var parked = false
-        /// Our own moves also trigger Accessibility notifications; ignore them until this time.
-        var suppressUntil: CFTimeInterval = 0
-        /// The user may have dragged or resized it; resolved when the mouse button is released.
-        var touched = false
+        /// Where the window really was once the strip had put it there. When the mouse button is
+        /// released, a focused window that is somewhere else was dragged or resized by the user.
+        /// nil until the layout has settled (and again after displays change).
+        var settledFrame: CGRect?
         /// Position in the saved layout this window was restored into.
         var restoreRank: Int?
         /// Width and height before "maximize" gave it a screen of its own.
@@ -88,6 +88,8 @@ final class StripController: WindowWatcherDelegate {
     /// app's own choice of next window would cause.
     private var focusRevealWork: DispatchWorkItem?
     private var ignoreFocusRevealUntil: CFTimeInterval = 0
+    /// Until this time a mouse-up is not read as a drag (displays were just rearranged).
+    private var dragQuietUntil: CFTimeInterval = 0
     /// When Conductor last raised a window of each app (by pid), and the pending app-activation handler.
     private var ownRaiseAt: [pid_t: CFTimeInterval] = [:]
     private var activationWork: DispatchWorkItem?
@@ -329,6 +331,7 @@ final class StripController: WindowWatcherDelegate {
         for key in tracked.keys {
             tracked[key]?.appliedSize = nil
             tracked[key]?.lastPlaced = nil
+            tracked[key]?.settledFrame = nil
             if includingParked { tracked[key]?.parked = false }
         }
     }
@@ -563,6 +566,10 @@ final class StripController: WindowWatcherDelegate {
     private func repairSizes(_ displayID: String) {
         guard let strip = strips[displayID] else { return }
         for item in strip.items {
+            if let state = tracked[item.key], !state.parked {
+                // Remember where the window ended up, so a later drag can be told from a click.
+                tracked[item.key]?.settledFrame = state.window.frame
+            }
             guard let state = tracked[item.key], !state.parked,
                   let target = state.appliedSize, let origin = state.lastPlaced,
                   let actual = state.window.frame,
@@ -570,8 +577,8 @@ final class StripController: WindowWatcherDelegate {
                   // character cells, and retrying would never get the exact size.
                   actual.width < target.width - 24 || actual.height < target.height - 24
             else { continue }
-            tracked[item.key]?.suppressUntil = CACurrentMediaTime() + 0.5
             state.window.setFrame(CGRect(origin: origin, size: target))
+            tracked[item.key]?.settledFrame = state.window.frame ?? CGRect(origin: origin, size: target)
         }
     }
 
@@ -581,14 +588,13 @@ final class StripController: WindowWatcherDelegate {
         guard let g = geometry(displayID) else { return }
         rendered[displayID] = offsets.from + (offsets.to - offsets.from) * t
         keepPinnedOnTop()
-        let now = CACurrentMediaTime()
         let others = environment.otherDisplayFrames(excluding: displayID)
         for (key, target) in zip(keys, targets) {
             guard var state = tracked[key], let start = starts[key] else { continue }
             let origin = CGPoint(x: start.x + (target.minX - start.x) * t,
                                  y: start.y + (target.minY - start.y) * t)
             position(&state, at: CGRect(origin: origin, size: target.size), viewport: g.viewport,
-                     otherDisplays: others, displayID: displayID, now: now)
+                     otherDisplays: others, displayID: displayID)
             tracked[key] = state
         }
     }
@@ -622,7 +628,6 @@ final class StripController: WindowWatcherDelegate {
         guard var strip = strips[displayID] else { return }
         let frames = windowFrames(strip, offset: rendered[displayID] ?? strip.offset, in: g)
         var fractionsChanged = false
-        let now = CACurrentMediaTime()
 
         for (index, item) in strip.items.enumerated() {
             guard var state = tracked[item.key] else { continue }
@@ -639,7 +644,6 @@ final class StripController: WindowWatcherDelegate {
             let origin = state.parked
                 ? environment.parkingOrigin(on: displayID, windowSize: target)
                 : Self.origin(current, fitting: target, in: g.viewport)
-            state.suppressUntil = now + 0.5
             state.window.setFrame(CGRect(origin: origin, size: target))
             state.lastPlaced = origin
             state.appliedSize = target
@@ -663,20 +667,18 @@ final class StripController: WindowWatcherDelegate {
         rendered[displayID] = offset
         keepPinnedOnTop()
         let frames = windowFrames(strip, offset: offset, in: g)
-        let now = CACurrentMediaTime()
         let others = environment.otherDisplayFrames(excluding: displayID)
 
         for (item, frame) in zip(strip.items, frames) {
             guard var state = tracked[item.key] else { continue }
-            position(&state, at: frame, viewport: g.viewport, otherDisplays: others, displayID: displayID, now: now)
+            position(&state, at: frame, viewport: g.viewport, otherDisplays: others, displayID: displayID)
             tracked[item.key] = state
         }
     }
 
     /// Puts a window at `frame`, its place on the strip, or parks it when that is off-screen.
     private func position(_ state: inout Tracked, at frame: CGRect, viewport: CGRect, otherDisplays others: [CGRect],
-                          displayID: String, now: CFTimeInterval) {
-        state.suppressUntil = now + 0.35
+                          displayID: String) {
         state.layoutOrigin = frame.origin
         if StripLayout.isVisible(frame, in: viewport),
            !StripLayout.isMostlyOnOtherDisplays(frame, viewport: viewport, otherDisplays: others) {
@@ -1253,22 +1255,33 @@ final class StripController: WindowWatcherDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + focusRevealDelay, execute: work)
     }
 
-    func watcher(_ watcher: WindowSource, windowChanged key: String) {
-        guard let state = tracked[key] else { return }
-        if animators.values.contains(where: { $0.isRunning }) { return }
-        if CACurrentMediaTime() < state.suppressUntil { return }
-        tracked[key]?.touched = true
-    }
-
     // MARK: - User drags and resizes
+
+    /// How far (points) a window may be from where the strip put it before it counts as dragged.
+    private static let dragTolerance: CGFloat = 6
+
+    /// The window the user just dragged or resized, if any. When the mouse button is released the
+    /// focused strip window is compared with where the strip put it; a click (on the Dock, in a
+    /// window, on the menu bar) leaves it where it was, so it is not mistaken for a drag, and no
+    /// notification per animation frame is needed.
+    private func userMovedWindowKeys() -> [String] {
+        guard !animators.values.contains(where: { $0.isRunning }),
+              CACurrentMediaTime() >= dragQuietUntil,
+              let key = environment.focusedWindowKey(), let state = tracked[key], !state.parked,
+              let settled = state.settledFrame, let frame = state.window.frame
+        else { return [] }
+        let tolerance = Self.dragTolerance
+        let moved = abs(frame.minX - settled.minX) > tolerance || abs(frame.minY - settled.minY) > tolerance
+        let resized = abs(frame.width - settled.width) > tolerance || abs(frame.height - settled.height) > tolerance
+        return moved || resized ? [key] : []
+    }
 
     /// Called when the mouse button is released. If the user moved or resized a strip window,
     /// reorder it, move it to another display's strip, or adopt its new width.
     func userInteractionEnded() {
         guard isRunning else { return }
-        let keys = tracked.filter { $0.value.touched }.map { $0.key }
+        let keys = userMovedWindowKeys()
         guard !keys.isEmpty else { return }
-        for key in keys { tracked[key]?.touched = false }
         var dirty: Set<String> = []
 
         for key in keys {
@@ -1305,8 +1318,9 @@ final class StripController: WindowWatcherDelegate {
 
             guard let g = geometry(hit.id) else { continue }
             var strip = hit.strip
-            let widthChanged = state.appliedSize.map { abs(frame.width - $0.width) > 6 } ?? false
-            let heightChanged = state.appliedSize.map { abs(frame.height - $0.height) > 6 } ?? false
+            let base = state.settledFrame?.size ?? state.appliedSize
+            let widthChanged = base.map { abs(frame.width - $0.width) > 6 } ?? false
+            let heightChanged = base.map { abs(frame.height - $0.height) > 6 } ?? false
             if widthChanged || heightChanged {
                 // The user resized it: remember the new size.
                 if let i = strip.index(of: key) { strip.items[i].maximized = false }
@@ -1566,15 +1580,13 @@ final class StripController: WindowWatcherDelegate {
         ensureStripsForConnectedDisplays()
 
         forgetPlacements(includingParked: true)
-        // Moves macOS made while rearranging displays are not the user's: without this, the next
-        // mouse-up treats them as drags and moves windows to another display's strip or resizes them.
-        for key in tracked.keys { tracked[key]?.touched = false }
+        // Moves macOS makes while rearranging displays are not the user's: until things have settled,
+        // a mouse-up is not read as a drag.
+        dragQuietUntil = CACurrentMediaTime() + 1.5
         for id in strips.keys {
             reveal(id)
             render(id, animated: false)
         }
-        let quietUntil = CACurrentMediaTime() + 1.2
-        for key in tracked.keys { tracked[key]?.suppressUntil = quietUntil }
         persistSoon()
 
         // macOS keeps shuffling windows for a moment after the notification (restoring windows to
