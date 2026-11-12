@@ -4,7 +4,6 @@ import AppKit
 struct StripSettingsView: View {
 
     @EnvironmentObject var prefs: PreferencesStore
-    @State private var editingAction: StripAction?
     @State private var conflicts: [String] = []
     @State private var verticalConflicts: [String] = []
     @State private var newExcludedApp = ""
@@ -21,138 +20,173 @@ struct StripSettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section("Module") {
-                Toggle("Enable window strip", isOn: binding(\.enabled))
-                Text("Windows sit side by side on one strip per display. New windows open beside the focused one, and the screen scrolls along the strip.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            Section("Shortcuts") {
-                ForEach(StripAction.allCases, id: \.self) { action in
-                    shortcutRow(action)
-                }
-                Button("Restore Defaults") {
-                    prefs.config.strip.shortcuts = StripShortcut.defaults
-                    prefs.persist()
-                }
-            }
-
-            Section("Layout") {
-                Toggle("Give every window its own full-width screen", isOn: binding(\.screenPerWindow))
-                Text("Like full-screen apps side by side: no gaps between windows, and each window can be resized to anything inside its screen.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if !prefs.config.strip.screenPerWindow {
-                    Stepper("Gap between windows: \(Int(prefs.config.strip.gap)) pt",
-                            value: binding(\.gap), in: 0...40, step: 2)
-                }
-                Stepper("Screen edge padding: \(Int(prefs.config.strip.outerPadding)) pt",
-                        value: binding(\.outerPadding), in: 0...40, step: 2)
-                Picker("New window width", selection: binding(\.newWindowWidth)) {
-                    ForEach(widthChoices, id: \.self) { value in
-                        Text("\(Int((value * 100).rounded()))%").tag(value)
-                    }
-                }
-                Toggle("Center the focused window", isOn: binding(\.centerFocused))
-            }
-
-            Section("Window Overview") {
-                Toggle("Open the overview with a swipe up", isOn: Binding(
-                    get: { prefs.config.strip.overviewGesture },
-                    set: {
-                        prefs.config.strip.overviewGesture = $0
+        SettingsPage(title: "Strip",
+                     subtitle: "Windows sit side by side on one strip per display, and the screen scrolls along it.",
+                     symbol: "rectangle.split.3x1", tint: .teal,
+                     enabled: binding(\.enabled)) {
+            Form {
+                layoutSection
+                swipeSection
+                overviewSection
+                displaysSection
+                excludedAppsSection
+                Section("Shortcuts") {
+                    ShortcutsLink(text: "Strip shortcuts (focus, move, width, overview, pin…) are in Input › Shortcuts, with the keyboard, mouse and window ones.",
+                                  filter: .strip)
+                    Button("Use Suggested Shortcuts") {
+                        prefs.config.strip.shortcuts = StripShortcut.suggested
                         prefs.persist()
-                        refreshConflicts()
-                    }
-                ))
-                Text("Shows this display's windows on a rotating ring with live previews. Swipe sideways, scroll or use the arrow keys to rotate, drag a window to reorder, click to jump to it. Swipe down or press Esc to close. Previews need Screen Recording permission.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if prefs.config.strip.overviewGesture {
-                    ForEach(verticalConflicts, id: \.self) { Text($0).font(.caption).foregroundStyle(.orange) }
-                    if !verticalConflicts.isEmpty {
-                        Text("Turn Mission Control's swipe off in System Settings → Trackpad → More Gestures. macOS does not let apps cancel its own gestures.")
-                            .font(.caption).foregroundStyle(.orange)
-                        Button("Open Trackpad Settings") { TrackpadSettings.openTrackpadSettings() }
-                    }
-                    if let failure = StripController.current?.swipeFailure {
-                        Text("The swipe is unavailable: \(failure) Use the shortcut instead.")
-                            .font(.caption).foregroundStyle(.orange)
                     }
                 }
             }
+            .formStyle(.grouped)
+        }
+        .onAppear(perform: refreshConflicts)
+    }
 
-            Section("Swipe & Scroll") {
-                Toggle("Scroll the strip with a trackpad swipe", isOn: binding(\.swipe.enabled))
-                if prefs.config.strip.swipe.enabled {
-                    Picker("Fingers", selection: fingerBinding) {
-                        Text("Three").tag(3)
-                        Text("Four").tag(4)
-                    }
-                    HStack {
-                        Text("Sensitivity")
-                        Slider(value: Binding(
-                            get: { prefs.config.strip.swipe.sensitivity },
-                            set: { prefs.config.strip.swipe.sensitivity = $0 }
-                        ), in: 0.4...2.5, onEditingChanged: { editing in
-                            if !editing { prefs.persist() }
-                        })
-                    }
-                    Toggle("Momentum", isOn: binding(\.swipe.momentum))
-                    Toggle("Invert direction (swipe and scroll)", isOn: binding(\.swipe.invertDirection))
-                    swipeStatus
-                }
-                Toggle("Scroll the strip with a modifier key + two-finger scroll",
-                       isOn: binding(\.scrollModifierEnabled))
-                if prefs.config.strip.scrollModifierEnabled {
-                    Picker("Modifier", selection: binding(\.scrollModifier)) {
-                        ForEach(Self.modifierChoices, id: \.self) { choice in
-                            Text(Self.modifierLabel(choice)).tag(choice)
-                        }
-                    }
+    // MARK: - Sections
+
+    private var layoutSection: some View {
+        Section("Layout") {
+            Toggle("Give every window its own full-width screen", isOn: binding(\.screenPerWindow))
+            Hint("Like full-screen apps side by side: no gaps between windows, and each window can be resized to anything inside its screen.")
+            if !prefs.config.strip.screenPerWindow {
+                Stepper("Gap between windows: \(Int(prefs.config.strip.gap)) pt",
+                        value: binding(\.gap), in: 0...40, step: 2)
+            }
+            Stepper("Screen edge padding: \(Int(prefs.config.strip.outerPadding)) pt",
+                    value: binding(\.outerPadding), in: 0...40, step: 2)
+            Picker("New window width", selection: binding(\.newWindowWidth)) {
+                ForEach(widthChoices, id: \.self) { value in
+                    Text("\(Int((value * 100).rounded()))%").tag(value)
                 }
             }
+            Toggle("Center the focused window", isOn: binding(\.centerFocused))
+        }
+    }
 
-            Section("Displays") {
-                ForEach(StripDisplays.connected) { display in
-                    Toggle(display.name, isOn: Binding(
-                        get: { !prefs.config.strip.disabledDisplays.contains(display.id) },
-                        set: { enabled in
-                            prefs.config.strip.disabledDisplays.removeAll { $0 == display.id }
-                            if !enabled { prefs.config.strip.disabledDisplays.append(display.id) }
-                            prefs.persist()
-                        }
-                    ))
+    private var swipeSection: some View {
+        Section("Swipe and Scroll") {
+            Toggle("Scroll the strip with a trackpad swipe", isOn: binding(\.swipe.enabled))
+            if prefs.config.strip.swipe.enabled {
+                Picker("Fingers", selection: fingerBinding) {
+                    Text("Three").tag(3)
+                    Text("Four").tag(4)
                 }
-                Text("Windows on a display where the strip is off keep behaving normally.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            Section("Excluded Apps") {
-                ForEach(prefs.config.strip.excludedBundleIds, id: \.self) { bundleId in
-                    HStack {
-                        Text(bundleId).font(.system(.body, design: .monospaced))
-                        Spacer()
-                        Button("Remove") {
-                            prefs.config.strip.excludedBundleIds.removeAll { $0 == bundleId }
-                            prefs.persist()
-                        }
-                    }
-                }
+                .pickerStyle(.segmented)
                 HStack {
-                    TextField("Bundle ID, e.g. com.apple.Safari", text: $newExcludedApp)
-                    Button("Add") {
-                        let trimmed = newExcludedApp.trimmingCharacters(in: .whitespaces)
-                        guard !trimmed.isEmpty, !prefs.config.strip.excludedBundleIds.contains(trimmed) else { return }
-                        prefs.config.strip.excludedBundleIds.append(trimmed)
-                        prefs.persist()
-                        newExcludedApp = ""
+                    Text("Sensitivity")
+                    Slider(value: Binding(
+                        get: { prefs.config.strip.swipe.sensitivity },
+                        set: { prefs.config.strip.swipe.sensitivity = $0 }
+                    ), in: 0.4...2.5, onEditingChanged: { editing in
+                        if !editing { prefs.persist() }
+                    })
+                }
+                Toggle("Momentum", isOn: binding(\.swipe.momentum))
+                Toggle("Invert direction (swipe and scroll)", isOn: binding(\.swipe.invertDirection))
+                swipeStatus
+            }
+            Toggle("Scroll with a modifier key and two-finger scroll", isOn: binding(\.scrollModifierEnabled))
+            if prefs.config.strip.scrollModifierEnabled {
+                Picker("Modifier", selection: binding(\.scrollModifier)) {
+                    ForEach(Self.modifierChoices, id: \.self) { choice in
+                        Text(Self.modifierLabel(choice)).tag(choice)
                     }
                 }
             }
         }
-        .formStyle(.grouped)
-        .padding()
-        .onAppear(perform: refreshConflicts)
+    }
+
+    private var overviewSection: some View {
+        Section("Window Overview") {
+            Toggle("Open the overview with a swipe up", isOn: Binding(
+                get: { prefs.config.strip.overviewGesture },
+                set: {
+                    prefs.config.strip.overviewGesture = $0
+                    prefs.persist()
+                    refreshConflicts()
+                }
+            ))
+            Hint("Shows this display's windows on a rotating ring with live previews. Swipe sideways, scroll or use the arrow keys to rotate, drag a window to reorder, click to jump to it. Swipe down or press Esc to close. Previews need Screen Recording permission.")
+            if prefs.config.strip.overviewGesture {
+                if !verticalConflicts.isEmpty {
+                    ForEach(verticalConflicts, id: \.self) { Callout(text: $0) }
+                    Hint("Turn Mission Control's swipe off in System Settings → Trackpad → More Gestures. macOS does not let apps cancel its own gestures.")
+                    Button("Open Trackpad Settings") { TrackpadSettings.openTrackpadSettings() }
+                }
+                if let failure = StripController.current?.swipeFailure {
+                    Callout(text: "The swipe is unavailable: \(failure) Use the shortcut instead.")
+                }
+            }
+        }
+    }
+
+    private var displaysSection: some View {
+        Section("Displays") {
+            ForEach(StripDisplays.connected) { display in
+                Toggle(display.name, isOn: Binding(
+                    get: { !prefs.config.strip.disabledDisplays.contains(display.id) },
+                    set: { enabled in
+                        prefs.config.strip.disabledDisplays.removeAll { $0 == display.id }
+                        if !enabled { prefs.config.strip.disabledDisplays.append(display.id) }
+                        prefs.persist()
+                    }
+                ))
+            }
+            Hint("Windows on a display where the strip is off keep behaving normally.")
+        }
+    }
+
+    private var excludedAppsSection: some View {
+        Section("Excluded Apps") {
+            if prefs.config.strip.excludedBundleIds.isEmpty {
+                EmptyRow("No excluded apps. Excluded apps keep their windows off the strip.")
+            }
+            ForEach(prefs.config.strip.excludedBundleIds, id: \.self) { bundleId in
+                let app = AppIdentity(bundleID: bundleId)
+                HStack(spacing: 10) {
+                    AppIconView(icon: app.icon)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(app.name)
+                        if app.name != bundleId {
+                            Text(bundleId).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button {
+                        prefs.config.strip.excludedBundleIds.removeAll { $0 == bundleId }
+                        prefs.persist()
+                    } label: {
+                        Image(systemName: "minus.circle").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Remove from the list")
+                }
+            }
+            HStack {
+                Button("Choose App…") {
+                    if let id = chooseApplicationBundleID() { addExcludedApp(id) }
+                }
+                Spacer()
+                TextField("or type a bundle ID", text: $newExcludedApp)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 220)
+                    .onSubmit { addExcludedApp(newExcludedApp); newExcludedApp = "" }
+                Button("Add") {
+                    addExcludedApp(newExcludedApp)
+                    newExcludedApp = ""
+                }
+                .disabled(newExcludedApp.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+    }
+
+    private func addExcludedApp(_ bundleId: String) {
+        let trimmed = bundleId.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, !prefs.config.strip.excludedBundleIds.contains(trimmed) else { return }
+        prefs.config.strip.excludedBundleIds.append(trimmed)
+        prefs.persist()
     }
 
     // MARK: - Pieces
@@ -160,23 +194,21 @@ struct StripSettingsView: View {
     @ViewBuilder
     private var swipeStatus: some View {
         if let failure = StripController.current?.swipeFailure {
-            Text("Swipe is unavailable: \(failure) Modifier-scroll still works.")
-                .font(.caption).foregroundStyle(.orange)
+            Callout(text: "Swipe is unavailable: \(failure) Modifier-scroll still works.")
         }
         if !conflicts.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(conflicts, id: \.self) { Text($0).font(.caption) }
-                Text("macOS reacts to the same gesture as well. Change it in System Settings → Trackpad → More Gestures, or switch the finger count above.")
-                    .font(.caption)
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(conflicts, id: \.self) { Callout(text: $0) }
+                Hint("macOS reacts to the same gesture as well. Change it in System Settings → Trackpad → More Gestures, or switch the finger count above.")
                 HStack {
                     Button("Open Trackpad Settings") { TrackpadSettings.openTrackpadSettings() }
                     Button("Check Again", action: refreshConflicts)
                 }
             }
-            .foregroundStyle(.orange)
         } else {
-            Text("No conflicting system gesture found for this finger count.")
-                .font(.caption).foregroundStyle(.secondary)
+            Label("No conflicting system gesture found for this finger count.", systemImage: "checkmark.circle")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -212,47 +244,5 @@ struct StripSettingsView: View {
                 prefs.persist()
             }
         )
-    }
-
-    @ViewBuilder
-    private func shortcutRow(_ action: StripAction) -> some View {
-        let shortcut = prefs.config.strip.shortcuts.first { $0.action == action }
-        HStack {
-            Text(action.displayName)
-            Spacer()
-            if editingAction == action {
-                KeyRecorderView(combo: Binding(
-                    get: { shortcut?.combo },
-                    set: { newCombo in
-                        defer { editingAction = nil }
-                        guard let newCombo, let keyName = KeyCodes.name(for: newCombo.keyCode) else { return }
-                        save(StripShortcut(action: action, key: keyName, modifiers: newCombo.flags.modifierStrings))
-                    }
-                ), automaticallyStart: true)
-                .frame(width: 120, height: 24)
-            } else {
-                if let shortcut {
-                    Text(display(shortcut)).font(.system(.body, design: .monospaced))
-                    Button("Clear") {
-                        prefs.config.strip.shortcuts.removeAll { $0.action == action }
-                        prefs.persist()
-                    }
-                } else {
-                    Text("Not set").foregroundStyle(.secondary)
-                }
-                Button("Record") { editingAction = action }
-            }
-        }
-    }
-
-    private func save(_ shortcut: StripShortcut) {
-        prefs.config.strip.shortcuts.removeAll { $0.action == shortcut.action }
-        prefs.config.strip.shortcuts.append(shortcut)
-        prefs.persist()
-    }
-
-    private func display(_ shortcut: StripShortcut) -> String {
-        guard let code = KeyCodes.code(for: shortcut.key) else { return shortcut.key }
-        return KeyCodes.displayName(for: shortcut.modifiers) + KeyCodes.displayName(for: code)
     }
 }

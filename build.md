@@ -1513,3 +1513,445 @@ if the file survived.
 **Other.** Smooth scrolling decays by elapsed time (`ScrollCurve.advance`) and sends gesture phases.
 `PreferencesStore.startWatchingFile()` reloads `config.json` on external edits. Logging uses `os.Logger`
 (`Log`). The build uses `SWIFT_STRICT_CONCURRENCY = targeted`.
+
+---
+
+## Addendum: Shelf module plan (`Conductor/Modules/Shelf/`) — October 2026
+
+Status: implemented (October 2026) and documented in SETUP.md; written without a build, so check it compiles and run the manual checklist below. Decisions: the target Mac has no notch and uses external displays, so the
+shelf hangs from a **virtual notch**; it holds files, folders, text, URLs and images; files are
+**references only** (nothing is copied).
+
+### Behaviour
+
+A temporary holding tray at the top-centre of a display. Drag something toward the top edge and a
+notch-shaped tab expands into a tray. Drop to add; drag items out later into any app. Off by default.
+
+- **Virtual notch.** `NotchGeometry` returns a real notch rectangle when `NSScreen.safeAreaInsets.top > 0`
+  (from the auxiliary top-left/right areas), otherwise a centred tab of about 200 pt width that hangs
+  from the top edge. The collapsed tab is invisible; a thin hot zone at the top-centre of each display
+  catches drags, clicks and (optional) hover.
+- **Displays.** The tray opens on the display the cursor or drag is on. One panel, moved between displays.
+  Per-display on/off, reusing `StripDisplays`. Full-screen apps work through `.fullScreenAuxiliary`.
+- **Triggers.** Dragging content near the top-centre (default); click on the hot zone; hover with a
+  0.4 s dwell (off by default, to avoid opening it when going for the menu bar); a global shortcut;
+  a tile in the menu bar popover. Pause switches triggers off but keeps the items.
+- **Panel.** Borderless non-activating `NSPanel` above the menu bar level, same approach as
+  `OverviewController`. The SwiftUI shape animates from the tab to the tray.
+- **No new permissions.** Global mouse monitors need no Input Monitoring, and drag detection stays
+  out of the event tap so ordinary drags pay no cost.
+
+### Items (`ShelfStore`)
+
+Persisted at `~/Library/Application Support/Conductor/Shelf/shelf.json`, not in `config.json`.
+
+| Kind | Stored as |
+|---|---|
+| File, folder | Bookmark data to the original (follows moves and renames); never copied. Missing targets show greyed out. |
+| URL | The URL string and title. |
+| Text | Inline, capped at about 100 KB. |
+| Image with no source file (browser drags, screenshots) | One PNG under `Shelf/Content/`. The only content Conductor writes, because there is no original to reference. |
+
+Duplicates are ignored (same file ID, same URL, same text). Retention: until quit, one day, or forever.
+
+### Tray actions
+
+Drag out (several at once; optionally remove after drag-out), Quick Look on Space, Reveal in Finder,
+Open, Copy, Share/AirDrop, Remove, Clear All. Thumbnails come from `QLThumbnailGenerator`.
+Drag-in handles file URLs, `NSFilePromiseReceiver` (browser images), URLs and plain text.
+
+### Config (version 4)
+
+New `shelf` section: `enabled`, `triggers` (drag, click, hover, shortcut), `shortcut`,
+`disabledDisplays`, `retention`, `removeAfterDragOut`, `showCountBadge`. Validation currently requires
+`version == 3`, so bump to 4 and decode the new section as optional, as the strip section did, and
+update `ConfigMigrationTests`.
+
+### UI integration
+
+- `SettingsView.Tab.shelf` with a pane built on `SettingsPage`; the sidebar and popover grid pick it up
+  from `Tab.allCases` and `enabledKeyPath` (the popover grid then has five tiles; the last spans the row).
+- `AppDelegate` owns a `ShelfController` with `start()`, `stop()` and `update(config:)`, like `StripController`.
+
+### Files
+
+`ShelfController`, `ShelfStore`, `ShelfItem`, `NotchGeometry`, `ShelfLayout`, `DragSessionDetector`,
+`ShelfPanel`, `ShelfView`, `ShelfItemView`, `ShelfThumbnails`, `ShelfSettingsView`.
+
+### Tests
+
+Unit tests for `NotchGeometry` (notch and no-notch screens, several displays), `ShelfLayout` (tab, tray
+and hot-zone frames), `ShelfStore` (add, dedupe, bookmark resolve, missing files, retention, persistence),
+`DragSessionDetector` (state machine with injected pasteboard change counts), and config 3 → 4.
+
+### Phases
+
+1. **Spike:** a panel above the menu bar on an external display; detect a file drag; accept a drop without taking focus.
+2. **Core:** store, geometry, panel, drop and list.
+3. **Interactions:** drag-out, thumbnails, Quick Look, share, text/URL/image items.
+4. **Integration:** triggers, Shelf pane, popover tile, config v4, per-display toggles.
+5. **Polish:** animation, full-screen apps, VoiceOver, SETUP.md and this document.
+
+### Risks
+
+- macOS may ask for access when Conductor thumbnails a file in Documents, Desktop or Downloads.
+- The tray covers any menu bar items under it while it is open.
+- Drag detection relies on the drag pasteboard's change count; the spike has to confirm it is reliable across Finder, browsers and Mail.
+- A black tab on a light external menu bar needs a good look; a menu-bar-matching style may be wanted.
+
+### Manual checklist (shelf)
+
+- [ ] Drag a Finder file toward the top centre of an external display: the tray opens under the pointer; drop adds it.
+- [ ] Same on a second display; the tray opens on the display the pointer is on.
+- [ ] Drag a window by its title bar toward the top: the tray does *not* open.
+- [ ] Drag selected text, a link from Safari and an image from a browser: each lands as text, link and image.
+- [ ] Drag an item from the tray into Finder, Mail and a text editor.
+- [ ] Rename or move an original: the item still opens. Delete it: the item greys out.
+- [ ] Quick Look, Show in Finder, Copy, Share and Remove from the context menu.
+- [ ] Click the tab, or press ⌃⌥S; click elsewhere to close.
+- [ ] Hover trigger opens after the delay and closes when the pointer leaves.
+- [ ] Count tab appears with items and disappears when the shelf is empty.
+- [ ] Works over a full-screen app and across Spaces; never takes focus from the app in front.
+- [ ] Pause Conductor: triggers stop, items stay. Quit and relaunch: items persist per the retention setting.
+
+---
+
+## Addendum: multi-display, lighter defaults, polish, shelf tabs, Drag to Convert — 29 October 2026
+
+### Multi-display fixes (strip)
+- Strip windows that would sit mostly on a neighbouring display are parked instead
+  (`StripLayout.isMostlyOnOtherDisplays`), so they no longer jump to the other screen.
+- Parking falls back to below every display when both bottom corners would cover another display.
+- After a display change, macOS's own window moves are ignored (no "touched" windows) and the layout runs
+  again a second later. A newly connected display gets an empty strip at once; gestures over an empty
+  display do nothing.
+- Layouts are saved per display setup (`StripSetups`, `strip-state.json` version 2 with `setup` and
+  `setups`); docking again restores each window's display, order and width.
+
+### Config version 5: fewer default shortcuts
+- Only halves, quarters, Maximize and Center stay bound. Strip, pause and shelf shortcuts, the Caps Lock /
+  ⌘-tap → Escape remaps and the side mouse buttons are unbound (`ConductorConfig.slimDownShortcuts`).
+- `StripShortcut.suggested` keeps the old ⌃⌘ set for "Use Suggested Shortcuts".
+
+### Windows
+- `SnapCycle`: repeated halves step ½ → ⅔ → ⅓, optionally on to the next display.
+- `WindowGlide`: snaps, Maximize, Center and Undo resize once and glide (150 ms; Reduce Motion respected).
+- New `windows` keys: `cycle_halves`, `edge_moves_to_next_display`, `animate`, `animation_duration_ms`.
+
+### Feedback and pausing
+- `Toast` (UI/Components): brief messages for pin, pause, strip-off displays and failed moves
+  (`general.show_toasts`).
+- Auto-pause: `general.auto_pause_bundle_ids` (DaVinci Resolve by default) pauses Conductor while that app
+  is in front. Manual and automatic pause are tracked separately in `EventBus`; the menu bar icon gets a
+  slash.
+
+### Performance
+- `EventBus.InputNeeds` builds the tap mask from the settings (left drags, other-button drags, scrolling).
+- While paused with no pause shortcut the tap is disabled; keyboard cleaning re-enables it.
+- Shelf hover returns early away from the top edge; clipboard and permission timers have tolerance.
+
+### Shelf
+- Tabs: Files, Clipboard (`ClipboardHistory`, in memory, concealed types skipped) and Terminal
+  (`ShelfTerminal`, SwiftTerm `LocalProcessTerminalView`, login shell, restart button, file drops type
+  quoted paths). New screenshots are added via `ScreenshotWatcher` (Spotlight `kMDItemIsScreenCapture`).
+- The panel takes the keyboard only while the Terminal tab shows (`ShelfPanel.acceptsKeyboard`).
+- Header: icon tabs left of the notch, buttons right; `ShelfLayout.minimumWidth(tab:)` keeps both clear.
+- New `shelf` keys: `terminal_enabled`, `clipboard_history`, `clipboard_history_limit`,
+  `screenshots_to_shelf`; hover trigger on by default.
+
+### Drag to Convert (`Conductor/Modules/Convert/`)
+- `ConvertController`: global monitors notice Shift (or Control) during a file drag and show
+  `ConvertRingPanel` at the pointer; Shift again switches to the actions ring. Drops are received by
+  `ConvertDropView`; `RingGeometry` does hit-testing.
+- `ConvertFormats`: families, targets (WebP/AVIF only when ImageIO can write them), actions, output names.
+- `FileConverter`: ImageIO, PDFKit, the text system (main thread), AVFoundation, Vision OCR and
+  `afconvert`; Compress and Strip Metadata.
+- `ImageEditor` + `EditorRendering`: Crop, Add Background, Redact, Annotate and Edit, saving next to
+  the original.
+- Config: `convert.enabled`, `convert.modifier`.
+- Tests: `ConvertTests`, `SnapCycleTests`, `StripSetupsTests`, `ShelfTerminalTests`.
+
+---
+
+## Addendum: unified bindings (config version 6) — 3 November 2026
+
+Keyboard remaps and rules, window and strip shortcuts, the pause and shelf shortcuts and mouse buttons
+and gestures were five different shapes for the same idea. They are now one `InputBinding`
+(`Core/Bindings.swift`): a trigger (`key`, `sequence`, `gesture`) and an action (`remap`, `keystroke`,
+`tap_hold`, `window`, `strip`, `system`, `pause`, `toggle_shelf`), with `enabled`, `apps` and `label`.
+
+**File.** `config.json` version 6 has a top-level `bindings` list. `windows.shortcuts`,
+`strip.shortcuts`, `general.pause_shortcut`, `shelf.shortcut`, `mouse.button_mappings`,
+`mouse.gesture_mappings` and `keyboard.profiles` are no longer written (each section's `encode(to:)`
+leaves them out). The JSON shape is hand-written in `Bindings.swift`; SETUP.md documents it. Older files
+decode through the old fields, then `PreferencesStore.decode` only bumps the version. Keyboard profiles are
+gone: the active profile is kept.
+
+**Runtime.** The modules are unchanged. The old per-module fields stay in memory as a projection of the
+bindings, so `KeyboardModule`, `ComplexModificationEngine`, `WindowModule`, `StripModule`, `ButtonMapper`
+and the importers read and write what they always did. `ConductorConfig.bindings` reads that projection as
+one list (`projectedBindings` plus `disabledBindings`); assigning to it calls `applyBindings`, which
+rebuilds the module fields from the enabled bindings and keeps switched-off ones, and ones no module can
+run, in `disabledBindings`. `ConductorConfig.encode` writes `bindings`; `init(from:)` applies it when the
+key is present. Ids carry a prefix when projected (`remap:`, `app:`, `complex:`) and `applyBindings`
+strips it, so ids do not grow on each pass.
+
+**Mapping.** Tap-hold is one binding (`key` → `tap_hold`). A mouse gesture with several filled slots is
+one binding per slot. A key that triggers a system action is stored as a keyboard-triggered click gesture.
+A switched-off binding cannot be stored in the module fields (window and strip shortcuts have no
+`enabled`), which is why `disabledBindings` exists.
+
+**UI.** New Shortcuts pane (`UI/Settings/ShortcutsSettingsView.swift`: list, filters, search, switch per
+row, `InputBindingEditor`). The Keyboard pane keeps only the module switch and Keyboard Cleaning. The
+Windows, Strip, Shelf, General and Mouse panes still edit the module fields directly, which is the same
+data. Settings tabs are ⌘1…⌘7.
+
+**Not done.** The engines still read the per-module projection. A later step could have a single router
+match triggers against the binding list and call the owning module; the tap-hold engine and the mouse
+gesture state machine are why that was left alone. `inputWarnings` still enumerates the sources by hand.
+
+**Tests.** `BindingsTests` (conversion both ways, ids, switched-off bindings, JSON shape, hand-written
+files) and new cases in `ConfigMigrationTests` (version 5 → 6, profiles, file contents). The two strip
+shortcut migration tests now build a version 5 file by hand because the encoder no longer writes the old
+field. Written without a build: run the tests before relying on any of it.
+
+---
+
+## Addendum: motion overhaul — 4 November 2026
+
+**One motion language.** `UI/Components/Motion.swift` holds every SwiftUI animation (`open`, `resize`,
+`close`, `quick`, `fadeIn`, `fadeOut`), Core Animation curves and a `layerSpring` helper. With Reduce
+Motion on, all of them become short dissolves, and window and strip glides become jumps.
+
+**Glides.** `StripAnimator` (used by `WindowGlide`, the strip and the overview ring) now follows
+`SpringCurve`, a critically damped spring that never overshoots and is at rest when its duration runs out.
+It is driven by the display link on macOS 14 and later, capped at 60 frames a second because every frame
+is an Accessibility call, and by a timer before that. A glide started while another runs carries on at
+the running one's speed when both pass a signed `distance`; the overview passes the swipe's release speed
+as `initialVelocity`. `WindowGlide` now reuses each window's animator for this. Windows dropped on a snap
+zone glide too, and the drag preview is rounded and glides between zones.
+
+**Shelf.** The tab-switch jump had three causes: the old and new tab content sat in a `VStack` while they
+crossfaded (so each pushed the other down), the terminal (an AppKit view) went straight to its final size
+outside the black shape, and the window was resized with `display: true` in the middle of the spring.
+Now the controller starts every animation explicitly; the black shape is the only thing that changes
+size, and everything inside is laid out at its final size and clipped to it, so the growing shape reveals
+it; tab contents overlap in a `ZStack`; the selected-tab pill slides (`matchedGeometryEffect`); the
+window grows without redrawing and shrinks after `Motion.settleTime`; `ShelfModel.offsetX` keeps the
+shape where it belongs when the window is wider than the tray. Closing is the reverse of opening: fold
+back to the tab, then hide it unless it shows the count (`showsCount`). Items scale in and out, and the
+drop area leans in while something is dragged over it.
+
+**Toast, convert ring, overview.** The toast is SwiftUI now: it springs in, shrinks away, and a new
+message replaces the old one in place. The convert ring blooms open from the pointer, slices sweep in when
+switching between formats and actions, the hovered slice leans out, and it shrinks back on hide (it stops
+taking drops at once). The overview's ring springs up on open and sinks back on close (on a plain `stage`
+layer, since the ring view's own layer belongs to AppKit), and card moves use a stronger ease-out.
+
+**Tests.** `SpringCurveTests` (curve shape, speed, limits, animator completion and speed carry-over). The
+strip controller tests that check glides still hold: the first frame is about 15 % of the way.
+
+**Unverified.** Written without a build and without seeing it run. Spring values are first guesses to
+tune on screen. The shelf relies on clicks passing through the window's transparent area during the
+moment it is larger than the tray, as it did before.
+
+---
+
+## Addendum: Liquid Glass — 4 November 2026
+
+`DesignSystem.swift` adds `LiquidGlass.isAvailable`, `View.glassSurface(in:tint:fallback:)` (SwiftUI
+`glassEffect(_:in:)`, or a `Material` background) and `View.glassGroup(spacing:)` (`GlassEffectContainer`).
+Every use is behind `#if compiler(>=6.2)` (Xcode 26) and `if #available(macOS 26.0, *)`, so Xcode 16
+still builds the project and older systems keep the previous look.
+
+- Shelf: `ShelfModel.usesGlass`, set per display by the controller: glass unless the display has a
+  hardware notch (`safeAreaInsets.top > 0`), where black is what blends in. The shelf stays in dark
+  appearance. Only the content is masked to the animating shape now (not the surface), so the glass keeps
+  its edge highlight and shadow.
+- Toast: a glass capsule (`ToastSurface`); the HUD material and shadow before macOS 26.
+- Convert ring: a glass disc; slices and the centre become translucent so the glass shows through.
+- Snap preview: `NSGlassEffectView` with an accent tint and 16 pt corners.
+- Settings: the sidebar is a floating glass panel inset 8 pt from the window edges, with the window
+  buttons inside it; no divider.
+- Not glass on purpose: anything inside a glass surface (tab pill, drop area, item tiles), following
+  Apple's rule against glass on glass; the overview's full-screen backdrop; the popover, whose system
+  `NSPopover` turns glass by itself.
+
+Unverified: written without the macOS 26 SDK at hand and without seeing it. Check the shelf's glass over
+light and dark desktops, and how the glass follows the tray's spring.
+
+---
+
+## Plan: actions everywhere, PDF merge, OCR, converting on the shelf, `conductor://` links — 4 November 2026
+
+Status: implemented 4 November 2026 (phase 2, then 1, 3 and 4), without a build. Differences from the plan:
+the keyboard-triggered mouse mappings now read back as plain key triggers (`.key`), and a key bound to
+pressing another key, a system action or Grab Text runs through them; images on the shelf with no original
+file are copied to Downloads before converting; selected items cannot yet be dragged out together;
+clearing the selection by clicking empty space may not register over the scroll view.
+
+### Phase 1 — any trigger runs any action
+
+Today a binding works only where a module can run it: mouse gestures run only system actions
+(`MouseButtonAction`), key sequences only type a key, and anything else (a gesture that snaps a window, a
+sequence that opens the strip overview) is kept switched off in `disabledBindings`.
+
+**`ActionRunner`** (new, `Core/ActionRunner.swift`, main thread). One place that runs any `BindingAction`:
+
+| Action | Runs through |
+|---|---|
+| `window(_)` | `WindowModule.run(_:)` (today's private `perform(action:)`, made internal) |
+| `strip(_)` | `StripController.current?.perform(_:)` |
+| `system(_)` | `SystemActions.run(_:)`: the key and scroll injection now inside `ButtonMapper.executeAction`, moved out so everything can use it |
+| `keystroke(_)` | `SystemActions.type(_:)` (synthetic key down and up, marked so the tap skips them) |
+| `pause` | `EventBus.shared.togglePaused()` |
+| `toggleShelf` | `ShelfController.current?.toggle()` |
+| `grabText` (new, phase 2) | `TextGrabber.grabFromScreen()` |
+
+`remap` and `tapHold` stay keyboard-only: they rewrite or hold keys, so they only make sense with a key
+trigger. The editor does not offer them for other triggers.
+
+**Triggers.** Input-thread code decides that a trigger fired, then hands the action to the main thread
+(`DispatchQueue.main.async`), which is what the modules already do.
+- Gestures: `ButtonMapper` keeps its state machine (click, hold, drag directions, keyboard-triggered
+  gestures) but asks a lookup `(GestureSource, GestureDirection) -> BindingAction?` built from the
+  bindings, instead of reading `MouseButtonAction` slots. `MouseGestureMapping` stays as the in-memory
+  shape for the Mouse pane's capture UI; a new `extraActions: [GestureDirection: BindingAction]` holds the
+  slots that are not system actions.
+- Sequences: `ComplexModificationEngine` already detects a completed sequence and types its output;
+  `ComplexModification` gains an optional `action: BindingAction`, run through the runner instead.
+- Plain key combos keep their current paths (window, strip, shelf, pause), and a key combo bound to a
+  system action or a keystroke becomes possible through the same lookup as gestures.
+
+**Model.** `applyBindings` stops switching these combinations off. `BindingAction` gains `grabText`.
+Old app versions reject unknown action types, which is acceptable for a single-user config.
+
+**Editor.** `InputBindingEditor` becomes two independent pickers, *When* (key, tap or hold, sequence,
+mouse button gesture) and *Do* (any action that fits the trigger), instead of the fixed pairs in
+`BindingKind`. Mouse gestures become editable here (button chosen from a list or by pressing it, reusing
+`MouseButtonRecorder`). Every row gets **Copy Link** once phase 4 lands.
+
+**Tests.** Gesture lookup from bindings; sequence with a window action; `applyBindings` keeps gesture →
+window enabled; `SystemActions` key codes match today's `ButtonMapper` table; Mouse pane round trip.
+
+**Risks.** This touches input-thread code (the gesture state machine, the sequence engine). Keep their
+logic and change only what they do once a trigger fires.
+
+### Phase 2 — PDF merge and OCR
+
+**Merge.**
+- `FileAction.merge`, offered in the actions ring only when two or more files are dragged and every one
+  is a PDF or an image (`FileAction.actions(for:)` gains that check; `FileFamily` still reports mixed sets
+  as `.other`).
+- It opens a small **Merge** window (`MergeWindow`, like `ImageEditorWindow`): the files in drag order,
+  drag to reorder, page count, **Merge**. Two files skip nothing; the window is quick to confirm.
+- `FileConverter.mergePDF(_ urls: [URL]) -> URL`: PDFKit; PDF pages are copied in, each image becomes a
+  page (`PDFPage(image:)`). Saved as `Merged.pdf` next to the first file with the existing no-overwrite
+  naming, then a toast "Saved Merged.pdf (12 pages)".
+
+**OCR.**
+- `TextGrabber` (new, `Modules/Convert/TextGrabber.swift`):
+  - `grabFromScreen()`: runs `/usr/sbin/screencapture -i -x` into a temporary file, which shows the
+    system's own crosshair selection (Space for a window, Esc to cancel). `CGWindowListCreateImage` is
+    unavailable in the SDK, and ScreenCaptureKit's screenshot call needs macOS 14, so the system tool
+    covers macOS 13 too.
+  - `text(in image: CGImage)`: `VNRecognizeTextRequest` (accurate; languages from settings, or automatic
+    detection) plus `VNDetectBarcodesRequest`. A QR code or barcode wins: its payload is copied (and a link
+    is mentioned in the toast).
+  - The result goes to the clipboard, and a toast says "Copied 42 words" or "Copied link from QR code";
+    nothing found says so. The temporary file is deleted.
+- `FileConverter.recognizeText` moves into `TextGrabber` and gains the language and line-break options;
+  the existing TXT conversion uses it.
+- **Copy Text** action: `FileAction.copyText` for images and PDFs (all pages), which copies instead of
+  saving; also in the shelf and clipboard context menus for image items.
+- Triggers: `BindingAction.grabText` (bindable, no default shortcut), a **Grab Text** button in the menu
+  bar popover, and `conductor://grab-text` in phase 4.
+- Settings (Shelf › Drag to Convert, renamed **Convert and Text**): `convert.ocr_languages` (empty means
+  automatic), `convert.ocr_keep_line_breaks` (default on). Optional keys, no config version bump.
+- Permission: Screen Recording, which the overview already asks for. Without it, `screencapture` returns
+  only the desktop background; detect an image with no text and point to the setting.
+
+**Tests.** Merge page counts and order (PDFs and images, generated in the test), output naming, merge
+offered only for two or more mergeable files; OCR on a rendered image of known text; QR payload from a
+generated code (`CIQRCodeGenerator`).
+
+### Phase 3 — converting inside the shelf
+
+- **Selection.** `ShelfModel.selection: Set<UUID>`. Click selects, ⌘-click toggles, Shift-click selects
+  a range, Esc or a click on empty space clears; selected items get a highlight ring. Double-click still
+  opens. Selection is cleared when the tray closes or the tab changes.
+- **Context menu** (on the selection, or the item under the pointer): **Convert ▸** with
+  `ConvertTarget.targets(for:)`, **Actions ▸** with `FileAction.actions(for:)` (merge and Copy Text
+  included), then the existing Open / Quick Look / Show in Finder / Copy / Share / Remove. Only file,
+  folder and image items take part; text and links are skipped.
+- **Running.** `ConvertController.run(_:on:)` becomes internal and returns the files it wrote.
+  `perform` collects them for the caller.
+- **Results on the shelf.** Converted files from the shelf are added right after their source
+  (`ShelfStore.addFile(_:after:)`), selected, and they scale in. A setting
+  `convert.add_results_to_shelf` (default on) also adds results of drag-and-convert from Finder.
+- **Not in this phase:** dragging several selected items out at once. SwiftUI's `onDrag` carries one
+  item; a multi-item drag needs an AppKit dragging session in a representable. Planned separately.
+
+**Tests.** Selection rules (click, ⌘, Shift ranges, clearing); `addFile(_:after:)` order and dedupe;
+menu contents for mixed selections.
+
+### Phase 4 — `conductor://` links
+
+- **Registering.** `CFBundleURLTypes` in `project.yml` (`info.properties`): scheme `conductor`, name
+  `com.conductor.Conductor`. `AppDelegate.application(_:open:)` passes each URL to `LinkRouter`.
+- **Routes** (`LinkCommand`, a pure parser, unit-tested). Action names are the raw values with `_` as
+  `-`:
+  - `window/<action>`: `conductor://window/left-half`, `…/maximize`, `…/next-display`
+  - `strip/<action>`: `conductor://strip/overview`, `…/focus-left`
+  - `system/<action>`: `conductor://system/mission-control`
+  - `pause`, `resume`, `toggle-pause`
+  - `shelf/toggle`, `shelf/open`, `shelf/close`, `shelf/add?text=…` / `?url=…` / `?file=/path`
+  - `grab-text`
+  - `convert?file=/path&to=png`, `merge?file=/a.pdf&file=/b.pdf`
+  - `settings` or `settings/<pane>` (`shortcuts`, `windows`…)
+  - `module/<name>/on|off|toggle`
+- **Running.** Every route maps to an `ActionRunner` call (phase 1) or a shelf, convert or settings call.
+- **Safety.**
+  - Harmless routes run straight away: window, strip, system, pause, shelf toggle, adding text or a URL,
+    grab text, settings, modules.
+  - Routes that read or write files (`shelf/add?file=`, `convert`, `merge`) ask first in a Conductor
+    alert that names the files. Setting *Allow links to use files without asking*, off by default.
+  - No route runs shell commands, now or later.
+  - Setting *Respond to conductor:// links* (on by default). Every link is logged (`Log.links`).
+  - Unknown or malformed links show a toast and do nothing.
+- **UI.** **Copy Link** on each Shortcuts row and in the action picker; a **Links** section in SETUP.md
+  listing every route.
+- **Later.** App Intents for the Shortcuts app and Spotlight, which can take inputs and return results
+  (such as the recognised text).
+
+**Tests.** `LinkCommand` parsing for every route, bad paths and unknown actions, `_`/`-` names, repeated
+`file` parameters, percent-encoded paths; safety tier per route.
+
+### New and changed files (all phases)
+
+New: `Core/ActionRunner.swift`, `Core/SystemActions.swift`, `Modules/Convert/TextGrabber.swift`,
+`Modules/Convert/MergeWindow.swift`, `Core/LinkRouter.swift`, tests `ActionRunnerTests`,
+`MergeTests`, `TextGrabberTests`, `ShelfSelectionTests`, `LinkCommandTests`.
+Changed: `Bindings.swift`, `ConfigModel.swift` (`ComplexModification.action`, new optional settings),
+`ButtonMapper.swift`, `ComplexModificationEngine.swift`, `WindowModule.swift`, `ConvertFormats.swift`,
+`FileConverter.swift`, `ConvertController.swift`, `ShelfModel.swift`, `ShelfView.swift`, `ShelfStore.swift`,
+`ShortcutsSettingsView.swift`, `ShelfSettingsView.swift`, `MenuBarPopoverView.swift`, `AppDelegate.swift`,
+`project.yml`, SETUP.md.
+
+
+## Addendum: one Input pane, and a cleanup (Nov 2026)
+
+**Settings.** Keyboard, Mouse and Windows are no longer separate panes. The sidebar is General, Input,
+Strip, Shelf (⌘1–⌘4). Input (`InputSettingsView`, in `SettingsView.swift`) has two pages: Shortcuts
+(the binding list, `ShortcutsSettingsView`) and Options, one form with a `ModuleSwitchSection` per
+module followed by its settings (`KeyboardSettingsView`, `MouseSettingsView`, `WindowSettingsView`
+are now section content, not pages). `ConductorModule` lists the five switchable modules for the menu
+bar tiles and the switches; `SettingsView.Tab` is only the panes. `SettingsRouter.open(_:)`,
+`open(pane:)` and `showShortcuts(_:)` route there, so old `conductor://settings/keyboard|mouse|windows|shortcuts`
+links still work. Menu bar tile counts now read `bindings` instead of the old keyboard profile.
+
+**Cleanup.** Removed the old per-pane shortcut recorders (`ShortcutRowView`, Windows/Strip shortcut rows,
+the Mouse pane's gesture editor) and unused helpers (`glassGroup`, `stopPolling`, `hasUnclaimed`,
+`decayedVelocity`, `Adjustments.isIdentity`, `MouseGestureMapping.triggerDisplayName`). Fixed the
+compiler's concurrency and capture warnings. `StableHostingView` (in `DesignSystem.swift`) hosts the
+shelf, toast and convert ring and defers constraint requests made mid-pass, which fixed the shelf crash.

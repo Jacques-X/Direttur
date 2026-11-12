@@ -17,6 +17,10 @@ protocol WindowSource: AnyObject {
 
 extension WindowWatcher: WindowSource {}
 
+extension StripEnvironment {
+    func otherDisplayFrames(excluding displayID: String) -> [CGRect] { [] }
+}
+
 /// What the strip needs to know about displays and focus. All geometry is in AX space
 /// (top-left origin). `SystemStripEnvironment` asks AppKit and Accessibility; tests use a fake.
 protocol StripEnvironment: AnyObject {
@@ -30,6 +34,8 @@ protocol StripEnvironment: AnyObject {
     var mouseLocation: CGPoint { get }
     /// Where a scrolled-out window of `size` is parked on a display (its top-left corner).
     func parkingOrigin(on displayID: String, windowSize size: CGSize) -> CGPoint
+    /// Full frames of every other connected display, so a strip doesn't spill onto them.
+    func otherDisplayFrames(excluding displayID: String) -> [CGRect]
     /// The window that has keyboard focus, as a strip key.
     func focusedWindowKey() -> String?
     /// The focused window of one app, as a strip key.
@@ -75,7 +81,15 @@ final class SystemStripEnvironment: StripEnvironment {
         return StripLayout.parkingOrigin(
             in: ScreenHelper.quartzToAX(rect: screen.visibleFrame),
             windowSize: size,
-            otherDisplays: screens.filter { $0 != screen }.map { ScreenHelper.quartzToAX(rect: $0.frame) })
+            otherDisplays: screens.filter { $0 != screen }.map { ScreenHelper.quartzToAX(rect: $0.frame) },
+            fallbackY: StripDisplays.parkingY)
+    }
+
+    func otherDisplayFrames(excluding displayID: String) -> [CGRect] {
+        let screens = NSScreen.screens
+        return screens
+            .filter { StripDisplays.id(for: $0, among: screens) != displayID }
+            .map { ScreenHelper.quartzToAX(rect: $0.frame) }
     }
 
     func focusedWindowKey() -> String? {

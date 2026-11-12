@@ -20,6 +20,7 @@ final class EventBusPauseTests: XCTestCase {
     private let pause = HotkeyParser.Combo(key: "p", modifiers: ["ctrl", "option", "cmd"])!
 
     override func tearDown() {
+        bus.frontmostAppChanged(bundleId: nil, name: nil)
         bus.setPaused(false)
         bus.setPauseShortcut(nil)
         bus.replaceConsumers([])
@@ -73,5 +74,46 @@ final class EventBusPauseTests: XCTestCase {
         bus.setPaused(false)
         XCTAssertTrue(passes(.keyDown, other))
         XCTAssertEqual(consumer.handled, 1)
+    }
+
+    func testAnAppOnTheListPausesWhileInFrontAndResumingByHandDoesNotOverrideIt() {
+        let consumer = Consumer()
+        bus.replaceConsumers([consumer])
+        bus.setAutoPauseApps(["com.blackmagic-design.DaVinciResolve"])
+        defer { bus.setAutoPauseApps([]) }
+        let other = key(0, down: true)
+
+        bus.frontmostAppChanged(bundleId: "com.blackmagic-design.DaVinciResolve", name: "DaVinci Resolve")
+        XCTAssertTrue(bus.isPausedNow)
+        XCTAssertTrue(passes(.keyDown, other))
+        XCTAssertEqual(consumer.handled, 0, "Everything goes straight to the app")
+
+        bus.setPaused(false)
+        XCTAssertTrue(bus.isPausedNow, "Resuming by hand doesn't override the app in front")
+
+        bus.frontmostAppChanged(bundleId: "com.apple.finder", name: "Finder")
+        XCTAssertFalse(bus.isPausedNow)
+        XCTAssertTrue(passes(.keyDown, other))
+        XCTAssertEqual(consumer.handled, 1)
+    }
+
+    func testAPauseByHandOutlastsLeavingTheApp() {
+        bus.setAutoPauseApps(["com.blackmagic-design.*"])
+        defer { bus.setAutoPauseApps([]) }
+        bus.frontmostAppChanged(bundleId: "com.blackmagic-design.DaVinciResolve", name: "DaVinci Resolve")
+        bus.setPaused(true)
+        bus.frontmostAppChanged(bundleId: "com.apple.finder", name: "Finder")
+        XCTAssertTrue(bus.isPausedNow)
+    }
+
+    func testTheTapOnlyAsksForBusyEventsThatAreUsed() {
+        let quiet = EventBus.mask(for: .init(leftMouseDrags: false, otherMouseDrags: false, scrolling: false))
+        XCTAssertEqual(quiet & (1 << CGEventType.leftMouseDragged.rawValue), 0)
+        XCTAssertEqual(quiet & (1 << CGEventType.otherMouseDragged.rawValue), 0)
+        XCTAssertEqual(quiet & (1 << CGEventType.scrollWheel.rawValue), 0)
+        XCTAssertNotEqual(quiet & (1 << CGEventType.keyDown.rawValue), 0, "Keys are always watched")
+
+        let all = EventBus.mask(for: .init())
+        XCTAssertNotEqual(all & (1 << CGEventType.scrollWheel.rawValue), 0)
     }
 }

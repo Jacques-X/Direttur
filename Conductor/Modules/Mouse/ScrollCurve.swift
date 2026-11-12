@@ -37,11 +37,6 @@ enum ScrollCurve {
         return (velocity * decay, distance)
     }
 
-    /// Velocity decay for one 1/60 s step.
-    static func decayedVelocity(_ velocity: Double, factor: Double) -> Double {
-        velocity * factor
-    }
-
     /// Returns true when velocity is negligible enough to stop the animation.
     static func isStopped(_ velocity: Double) -> Bool {
         Swift.abs(velocity) < 0.5

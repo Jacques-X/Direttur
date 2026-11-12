@@ -53,10 +53,13 @@ final class OverviewController {
         panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(view)
+        // The backdrop fades in while the ring springs up from slightly smaller.
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.18
+            context.duration = Motion.reduceMotion ? 0.12 : 0.2
+            context.timingFunction = Motion.easeOutCurve
             panel.animator().alphaValue = 1
         }
+        view.playEntrance()
         self.panel = panel
         self.view = view
     }
@@ -70,6 +73,7 @@ final class OverviewController {
 
     func close(animated: Bool = true) {
         guard let panel else { return }
+        let view = self.view
         self.panel = nil
         self.view = nil
         let finish = {
@@ -77,8 +81,10 @@ final class OverviewController {
             panel.contentView = nil
         }
         if animated {
+            view?.playExit()
             NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.15
+                context.duration = 0.16
+                context.timingFunction = Motion.easeInCurve
                 panel.animator().alphaValue = 0
             }, completionHandler: finish)
         } else {
@@ -160,6 +166,9 @@ private final class OverviewView: NSView {
     private var cards: [String: CardLayer] = [:]
     /// All cards live in their own view above the blur, so the blur can never cover them.
     private var ringLayer = CALayer()
+    /// A plain layer holding the cards, so the whole ring can zoom on open and close. (The ring view's
+    /// own layer belongs to AppKit and must not be transformed.)
+    private let stage = CALayer()
     private var cardSizes: [String: CGSize] = [:]
     private let animator = StripAnimator()
 
@@ -193,11 +202,13 @@ private final class OverviewView: NSView {
         ring.wantsLayer = true
         addSubview(ring, positioned: .above, relativeTo: blur)
         ringLayer = ring.layer ?? ringLayer
+        stage.frame = ring.bounds
+        ringLayer.addSublayer(stage)
 
         for item in items {
             let size = OverviewLayout.cardSize(aspect: item.aspect, count: items.count, in: frame.size)
             let card = CardLayer(size: size, title: item.title, icon: item.icon, scale: scale)
-            ringLayer.addSublayer(card)
+            stage.addSublayer(card)
             cards[item.key] = card
             cardSizes[item.key] = size
         }
@@ -208,6 +219,33 @@ private final class OverviewView: NSView {
 
     func setThumbnail(_ image: NSImage, for key: String) {
         cards[key]?.setPicture(image)
+    }
+
+    // MARK: Entrance and exit
+
+    /// The ring grows into place with a soft spring.
+    func playEntrance() {
+        guard !Motion.reduceMotion else { return }
+        stage.add(Motion.layerSpring(keyPath: "transform.scale", from: 0.86, to: 1.0), forKey: "entrance")
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.2
+        fade.timingFunction = Motion.easeOutCurve
+        stage.add(fade, forKey: "entranceFade")
+    }
+
+    /// The ring sinks back a little as the overview fades away.
+    func playExit() {
+        guard !Motion.reduceMotion else { return }
+        let shrink = CABasicAnimation(keyPath: "transform.scale")
+        shrink.fromValue = 1.0
+        shrink.toValue = 0.94
+        shrink.duration = 0.16
+        shrink.timingFunction = Motion.easeInCurve
+        shrink.fillMode = .forwards
+        shrink.isRemovedOnCompletion = false
+        stage.add(shrink, forKey: "exit")
     }
 
     // MARK: Layout
@@ -224,8 +262,8 @@ private final class OverviewView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(!animated)
         if animated {
-            CATransaction.setAnimationDuration(0.25)
-            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            CATransaction.setAnimationDuration(Motion.reduceMotion ? 0.12 : 0.32)
+            CATransaction.setAnimationTimingFunction(Motion.easeOutCurve)
         }
         for (index, key) in keys.enumerated() where key != excluding {
             guard let card = cards[key] else { continue }
@@ -257,14 +295,19 @@ private final class OverviewView: NSView {
 
     // MARK: Rotation
 
-    private func rotate(to target: Double) {
+    /// Turns the ring to `target`. `velocity` (ring slots per second) is how fast it was already turning,
+    /// such as at the end of a swipe; a turn that interrupts another keeps that one's speed by itself.
+    private func rotate(to target: Double, velocity: Double? = nil) {
         let from = rotation
-        guard abs(target - from) > 0.001 else {
+        let span = target - from
+        guard abs(span) > 0.001 else {
+            animator.cancel()
             rotation = target
             layoutAll(animated: false)
             return
         }
-        animator.animate(duration: 0.32, frame: { [weak self] progress in
+        animator.animate(duration: 0.45, distance: span, initialVelocity: velocity.map { $0 / span },
+                         frame: { [weak self] progress in
             guard let self else { return }
             self.rotation = from + (target - from) * Double(progress)
             self.layoutAll(animated: false)
@@ -286,7 +329,8 @@ private final class OverviewView: NSView {
     }
 
     func swipeEnded(velocity: Double) {
-        rotate(to: (rotation - velocity * 0.15 * 3).rounded())
+        // The ring keeps turning at the speed the fingers left it, and settles on the nearest window.
+        rotate(to: (rotation - velocity * 0.15 * 3).rounded(), velocity: -velocity * 3)
     }
 
     private func selectFront() {

@@ -114,10 +114,6 @@ final class PermissionsManager: ObservableObject {
         pollTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkAll() }
         }
-    }
-
-    func stopPolling() {
-        pollTimer?.invalidate()
-        pollTimer = nil
+        pollTimer?.tolerance = interval / 2
     }
 }

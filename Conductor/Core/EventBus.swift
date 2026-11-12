@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -22,8 +23,11 @@ final class KeyboardCleaningMode: ObservableObject {
         lock.withLock {
             activeUntil = deadline
         }
+        // The tap may be off while Conductor is paused; cleaning needs it on.
+        EventBus.shared.refreshTapEnabled()
 
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
             self.isActive = true
             self.endsAt = deadline
             self.timer?.invalidate()
@@ -37,6 +41,7 @@ final class KeyboardCleaningMode: ObservableObject {
         lock.withLock {
             activeUntil = nil
         }
+        EventBus.shared.refreshTapEnabled()
 
         DispatchQueue.main.async {
             self.timer?.invalidate()
@@ -44,6 +49,11 @@ final class KeyboardCleaningMode: ObservableObject {
             self.isActive = false
             self.endsAt = nil
         }
+    }
+
+    /// Thread-safe.
+    var isActiveNow: Bool {
+        lock.withLock { activeUntil.map { Date() < $0 } ?? false }
     }
 
     func shouldSuppress(type: CGEventType, event: CGEvent) -> Bool {
@@ -124,8 +134,15 @@ final class EventBus: ObservableObject {
     private var runLoopSource: CFRunLoopSource?
     private var inputRecordingCount = 0
     private var recordedKeysDown: Set<CGKeyCode> = []
+    /// Paused by the user (menu, button or shortcut).
     private var pausedFlag = false
+    /// Name of the app in front that pauses Conductor (see `setAutoPauseApps`), if any.
+    private var autoPausedBy: String?
+    private var autoPausePatterns: [String] = []
+    private var activationObserver: NSObjectProtocol?
     private var pauseCombo: HotkeyParser.Combo?
+    /// Which of the busy event streams the modules need (see `InputNeeds`). Main thread.
+    private var needs = InputNeeds()
     private var pauseKeyUpPending: CGKeyCode?
 
     /// Main thread only.
@@ -133,10 +150,15 @@ final class EventBus: ObservableObject {
     /// Main thread only.
     @Published private(set) var failureMessage: String?
     /// Main thread only. While paused every event passes through untouched, except the pause shortcut.
+    /// True when paused by the user or by an app on the auto-pause list.
     @Published private(set) var isPaused = false
+    /// Main thread only. Paused by the user (as opposed to only by the app in front).
+    @Published private(set) var isManuallyPaused = false
+    /// Main thread only. The app whose being in front pauses Conductor right now, if any.
+    @Published private(set) var autoPausedFor: String?
 
     /// Thread-safe read of the pause state (for code that is not on the main thread or must not wait for it).
-    var isPausedNow: Bool { stateLock.withLock { pausedFlag } }
+    var isPausedNow: Bool { stateLock.withLock { pausedFlag || autoPausedBy != nil } }
 
     private init(scheduler: InputScheduling = InputThread.shared) {
         self.scheduler = scheduler
@@ -181,17 +203,7 @@ final class EventBus: ObservableObject {
         guard !isRunning else { return }
         failureMessage = nil
 
-        let mask: CGEventMask =
-            (1 << CGEventType.keyDown.rawValue)
-          | (1 << CGEventType.keyUp.rawValue)
-          | (1 << CGEventType.flagsChanged.rawValue)
-          | (1 << CGEventType.scrollWheel.rawValue)
-          | (1 << CGEventType.otherMouseDown.rawValue)
-          | (1 << CGEventType.otherMouseUp.rawValue)
-          | (1 << CGEventType.otherMouseDragged.rawValue)
-          | (1 << CGEventType.leftMouseDown.rawValue)
-          | (1 << CGEventType.leftMouseDragged.rawValue)
-          | (1 << CGEventType.leftMouseUp.rawValue)
+        let mask = Self.mask(for: needs)
 
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
 
@@ -226,6 +238,7 @@ final class EventBus: ObservableObject {
         CGEvent.tapEnable(tap: created, enable: true)
         CFRunLoopWakeUp(loop)
         isRunning = true
+        applyTapEnabled()
         Log.input.info("Event tap started on the input thread.")
     }
 
@@ -247,31 +260,131 @@ final class EventBus: ObservableObject {
         Log.input.info("Event tap stopped.")
     }
 
+    // MARK: - Which events to watch
+
+    /// Every event the tap asks for passes through Conductor before the app gets it, so the busy
+    /// streams (drags and scrolling, hundreds of events a second) are only requested when a module
+    /// uses them.
+    struct InputNeeds: Equatable {
+        /// Snap-to-edges watches windows being dragged.
+        var leftMouseDrags = true
+        /// Mouse button gestures (hold a button and move).
+        var otherMouseDrags = true
+        /// Smooth scrolling, scroll direction, and the strip's modifier-scroll.
+        var scrolling = true
+    }
+
+    static func mask(for needs: InputNeeds) -> CGEventMask {
+        var mask: CGEventMask =
+            (1 << CGEventType.keyDown.rawValue)
+          | (1 << CGEventType.keyUp.rawValue)
+          | (1 << CGEventType.flagsChanged.rawValue)
+          | (1 << CGEventType.otherMouseDown.rawValue)
+          | (1 << CGEventType.otherMouseUp.rawValue)
+          | (1 << CGEventType.leftMouseDown.rawValue)
+          | (1 << CGEventType.leftMouseUp.rawValue)
+        if needs.leftMouseDrags { mask |= 1 << CGEventType.leftMouseDragged.rawValue }
+        if needs.otherMouseDrags { mask |= 1 << CGEventType.otherMouseDragged.rawValue }
+        if needs.scrolling { mask |= 1 << CGEventType.scrollWheel.rawValue }
+        return mask
+    }
+
+    /// Main thread. Recreates the tap when the set of events changes.
+    func setInputNeeds(_ new: InputNeeds) {
+        guard new != needs else { return }
+        needs = new
+        guard isRunning else { return }
+        stop()
+        start()
+        applyTapEnabled()
+    }
+
+    /// While paused with no pause shortcut to listen for, the tap is switched off entirely, so
+    /// events (including everything in an app on the auto-pause list) don't pass through Conductor at all.
+    /// Any thread.
+    func refreshTapEnabled() { applyTapEnabled() }
+
+    private func applyTapEnabled() {
+        let cleaning = KeyboardCleaningMode.shared.isActiveNow
+        let (tap, enable) = stateLock.withLock { () -> (CFMachPort?, Bool) in
+            let paused = pausedFlag || autoPausedBy != nil
+            return (self.tap, cleaning || !(paused && pauseCombo == nil))
+        }
+        guard let tap, CGEvent.tapIsEnabled(tap: tap) != enable else { return }
+        CGEvent.tapEnable(tap: tap, enable: enable)
+    }
+
     // MARK: - Pause
 
-    /// Pauses or resumes all input processing (remaps, shortcuts, mouse actions). Any thread.
+    /// Pauses or resumes all input processing (remaps, shortcuts, mouse actions) by hand. Any thread.
+    /// Resuming never overrides an app on the auto-pause list: while it is in front, Conductor stays paused.
     func setPaused(_ paused: Bool) {
-        let changed = stateLock.withLock { () -> Bool in
-            guard pausedFlag != paused else { return false }
-            pausedFlag = paused
-            return true
+        updatePause { pausedFlag = paused }
+    }
+
+    /// Toggles the manual pause.
+    func togglePaused() { setPaused(!stateLock.withLock { pausedFlag }) }
+
+    /// Apps (bundle ids, "com.example.*" wildcards allowed) that pause Conductor while they are in
+    /// front. Main thread; starts watching which app is active the first time it is called.
+    func setAutoPauseApps(_ patterns: [String]) {
+        stateLock.withLock { autoPausePatterns = patterns }
+        if activationObserver == nil {
+            activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+            ) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                self?.frontmostAppChanged(app)
+            }
         }
-        guard changed else { return }
-        if paused { suspendConsumers() }
-        Log.input.info("Input processing \(paused ? "paused" : "resumed", privacy: .public).")
+        frontmostAppChanged(NSWorkspace.shared.frontmostApplication)
+    }
+
+    private func frontmostAppChanged(_ app: NSRunningApplication?) {
+        frontmostAppChanged(bundleId: app?.bundleIdentifier, name: app?.localizedName)
+    }
+
+    /// The app in front changed (internal so tests can simulate it). Any thread.
+    func frontmostAppChanged(bundleId: String?, name: String?) {
+        let patterns = stateLock.withLock { autoPausePatterns }
+        let matches = bundleId.map { id in
+            patterns.contains { AppFilter.matches(bundleId: id, pattern: $0) }
+        } ?? false
+        let pausedBy = matches ? (name ?? bundleId ?? "this app") : nil
+        updatePause { autoPausedBy = pausedBy }
+    }
+
+    /// Applies a change to the manual or automatic pause (under the state lock), then tells modules
+    /// and the UI when the effective state changed. Any thread.
+    private func updatePause(_ change: () -> Void) {
+        let (before, after, manual, auto) = stateLock.withLock { () -> (Bool, Bool, Bool, String?) in
+            let before = pausedFlag || autoPausedBy != nil
+            change()
+            return (before, pausedFlag || autoPausedBy != nil, pausedFlag, autoPausedBy)
+        }
+        if after && !before { suspendConsumers() }
+        if after != before { applyTapEnabled() }
+        if after != before {
+            let state = after ? "paused" : "resumed"
+            let reason = auto.map { " (\($0) in front)" } ?? ""
+            Log.input.info("Input processing \(state, privacy: .public)\(reason, privacy: .public).")
+        }
         // EventBus is a process-wide singleton, so capturing it strongly is fine.
         let publish = {
-            self.isPaused = paused
-            NotificationCenter.default.post(name: .inputPauseChanged, object: paused)
+            let manualChanged = self.isManuallyPaused != manual
+            self.isManuallyPaused = manual
+            self.autoPausedFor = auto
+            guard self.isPaused != after || manualChanged else { return }
+            self.isPaused = after
+            NotificationCenter.default.post(name: .inputPauseChanged, object: after)
         }
         if Thread.isMainThread { publish() } else { DispatchQueue.main.async(execute: publish) }
     }
 
-    func togglePaused() { setPaused(!isPausedNow) }
-
     /// The shortcut that pauses and resumes Conductor. It keeps working while paused.
     func setPauseShortcut(_ combo: HotkeyParser.Combo?) {
         stateLock.withLock { pauseCombo = combo }
+        applyTapEnabled()
     }
 
     private func suspendConsumers() {

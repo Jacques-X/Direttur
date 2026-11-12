@@ -1,230 +1,104 @@
 import CoreGraphics
 import SwiftUI
 
+/// The mouse part of the Input pane: smooth scrolling and scroll direction. What the extra buttons
+/// do is set with the rest of the shortcuts.
 struct MouseSettingsView: View {
 
     @EnvironmentObject var prefs: PreferencesStore
-    @StateObject private var buttonRecorder = MouseButtonRecorder()
-    @State private var pendingMapping: MouseGestureMapping?
-    @State private var replacedMappingID: String?
-    @State private var showingConflict = false
-    @State private var conflictMessage = ""
 
     var body: some View {
-        Form {
-            Section("Module") {
-                Toggle("Enable mouse customisation", isOn: Binding(
-                    get: { prefs.config.mouse.enabled },
-                    set: { prefs.config.mouse.enabled = $0; prefs.persist() }
-                ))
-            }
-
-            Section("Smooth Scrolling") {
-                Toggle("Smooth scrolling (mouse wheel only)", isOn: Binding(
-                    get: { prefs.config.mouse.smoothScrolling.enabled },
-                    set: { prefs.config.mouse.smoothScrolling.enabled = $0; prefs.persist() }
-                ))
-
-                if prefs.config.mouse.smoothScrolling.enabled {
-                    HStack {
-                        Text("Speed")
-                        Slider(
-                            value: Binding(
-                                get: { prefs.config.mouse.smoothScrolling.speedMultiplier },
-                                set: { prefs.config.mouse.smoothScrolling.speedMultiplier = $0; prefs.persist() }
-                            ),
-                            in: 0.5...3.0,
-                            step: 0.1
-                        )
-                        Text(String(format: "%.1f×", prefs.config.mouse.smoothScrolling.speedMultiplier))
-                            .frame(width: 36)
-                    }
-
-                    HStack {
-                        Text("Scroll momentum")
-                        Slider(
-                            value: Binding(
-                                get: { prefs.config.mouse.smoothScrolling.decayFactor },
-                                set: { prefs.config.mouse.smoothScrolling.decayFactor = $0; prefs.persist() }
-                            ),
-                            in: 0.7...0.98,
-                            step: 0.01
-                        )
-                        Text(String(format: "%.2f", prefs.config.mouse.smoothScrolling.decayFactor))
-                            .frame(width: 36)
-                    }
-                }
-            }
-
-            Section("Try Scrolling") {
-                Text("Higher momentum keeps scrolling longer after you stop turning the wheel.")
-                    .font(.caption).foregroundStyle(.secondary)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(1...30, id: \.self) { row in
-                            Text("Scroll test · Line \(row)").frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }.padding()
-                }.frame(height: 130).background(Color(nsColor: .controlBackgroundColor))
-            }
-
-            Section("Scroll Direction") {
-                Toggle("Override system scroll direction for mouse", isOn: Binding(
-                    get: { prefs.config.mouse.scrollDirection.overrideSystem },
-                    set: { prefs.config.mouse.scrollDirection.overrideSystem = $0; prefs.persist() }
-                ))
-                if prefs.config.mouse.scrollDirection.overrideSystem {
-                    Picker("Direction", selection: Binding(
-                        get: { prefs.config.mouse.scrollDirection.natural },
-                        set: { prefs.config.mouse.scrollDirection.natural = $0; prefs.persist() }
-                    )) {
-                        Text("Natural (content follows finger)").tag(true)
-                        Text("Traditional (scroll bar follows wheel)").tag(false)
-                    }
-                    .pickerStyle(.radioGroup)
-                }
-            }
-
-            Section("Button Gestures") {
-                ForEach($prefs.config.mouse.gestureMappings) { $mapping in
-                    DisclosureGroup(mapping.triggerDisplayName) {
-                        HStack {
-                            Text("Trigger")
-                            Spacer()
-                            Text(buttonRecorder.isRecording(for: mapping.id) ? "Press a mouse button..." : mapping.triggerDisplayName)
-                                .foregroundStyle(buttonRecorder.isRecording(for: mapping.id) ? .orange : .secondary)
-                            Button(buttonRecorder.isRecording(for: mapping.id) ? "Cancel" : "Use Next Pressed Input") {
-                                if buttonRecorder.isRecording(for: mapping.id) {
-                                    buttonRecorder.cancel()
-                                } else {
-                                    buttonRecorder.start(currentID: mapping.id) { detectedInput in
-                                        var candidate = mapping
-                                        candidate.apply(trigger: detectedInput)
-                                        propose(candidate, replacing: mapping.id)
-                                    }
-                                }
-                            }
-                        }
-                        if mapping.isKeyboardTrigger {
-                            Text("This trigger is a keyboard shortcut emitted by the mouse. Click actions are supported; hold and drag gestures need a real mouse-button event.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Picker("Preset", selection: $mapping.preset) {
-                            ForEach(MouseGesturePreset.allCases, id: \.self) { preset in
-                                Text(preset.displayName).tag(preset)
-                            }
-                        }
-                        .onChange(of: mapping.preset) { preset in
-                            let trigger = mapping.triggerInput
-                            mapping = MouseGestureMapping.preset(preset, button: mapping.button)
-                            mapping.apply(trigger: trigger)
-                            prefs.persist()
-                        }
-                        actionPicker("Click", selection: $mapping.clickAction)
-                        if !mapping.isKeyboardTrigger {
-                            actionPicker("Hold", selection: $mapping.holdAction)
-                            actionPicker("Drag Left", selection: $mapping.leftAction)
-                            actionPicker("Drag Right", selection: $mapping.rightAction)
-                            actionPicker("Drag Up", selection: $mapping.upAction)
-                            actionPicker("Drag Down", selection: $mapping.downAction)
-                            HStack {
-                                Text("Drag threshold")
-                                Slider(value: $mapping.dragThresholdPx, in: 8...80, step: 1)
-                                Text("\(Int(mapping.dragThresholdPx)) px")
-                            }
-                        }
-                        Button("Remove", role: .destructive) {
-                            prefs.config.mouse.gestureMappings.removeAll { $0.id == mapping.id }
-                            prefs.persist()
-                        }
-                    }
-                    .onChange(of: mapping) { _ in prefs.persist() }
-                }
-
-                Button("Add button gesture…") {
-                    addGestureForNextAvailableButton()
-                    prefs.persist()
-                }
-
-                Button(buttonRecorder.isRecordingForNewMapping ? "Cancel button capture" : "Add from next pressed button…") {
-                    if buttonRecorder.isRecordingForNewMapping {
-                        buttonRecorder.cancel()
-                    } else {
-                        buttonRecorder.startForNewMapping { detectedInput in
-                            var mapping = MouseGestureMapping.preset(.spacesAndMissionControl, button: nextPlaceholderButton())
-                            mapping.apply(trigger: detectedInput)
-                            propose(mapping, replacing: nil)
-                        }
-                    }
-                }
-
-                if buttonRecorder.isRecordingForNewMapping {
-                    Text("Press the mouse button you want Conductor to configure. If the mouse sends a keyboard shortcut, Conductor will record that shortcut instead.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
+        ModuleSwitchSection(module: .mouse,
+                            detail: "Smooths the scroll wheel and sets its direction.")
+        Group {
+            smoothScrollingSection
+            if prefs.config.mouse.smoothScrolling.enabled { tryScrollingSection }
+            scrollDirectionSection
         }
-        .formStyle(.grouped)
-        .padding()
-        .onDisappear { buttonRecorder.cancel() }
-        .alert("Review Input Assignment", isPresented: $showingConflict) {
-            Button("Cancel", role: .cancel) { pendingMapping = nil; replacedMappingID = nil }
-            Button("Save Assignment") { commitPendingMapping() }
-        } message: { Text(conflictMessage) }
-        .alert("Input Capture Failed", isPresented: Binding(
-            get: { buttonRecorder.errorMessage != nil },
-            set: { if !$0 { buttonRecorder.errorMessage = nil } }
-        )) { Button("OK") { buttonRecorder.errorMessage = nil } }
-        message: { Text(buttonRecorder.errorMessage ?? "") }
+        .moduleContent(isOn: prefs.config.mouse.enabled)
     }
 
-    private func actionPicker(_ title: String, selection: Binding<MouseButtonAction>) -> some View {
-        Picker(title, selection: selection) {
-            ForEach(MouseButtonAction.allCases, id: \.self) { action in
-                Text(action.displayName).tag(action)
+    // MARK: - Scrolling
+
+    private var smoothScrollingSection: some View {
+        Section("Smooth Scrolling") {
+            Toggle("Smooth scrolling (mouse wheel only)", isOn: Binding(
+                get: { prefs.config.mouse.smoothScrolling.enabled },
+                set: { prefs.config.mouse.smoothScrolling.enabled = $0; prefs.persist() }
+            ))
+            Hint("Trackpads are already smooth and are left alone.")
+
+            if prefs.config.mouse.smoothScrolling.enabled {
+                HStack {
+                    Text("Speed")
+                    Slider(
+                        value: Binding(
+                            get: { prefs.config.mouse.smoothScrolling.speedMultiplier },
+                            set: { prefs.config.mouse.smoothScrolling.speedMultiplier = $0; prefs.persist() }
+                        ),
+                        in: 0.5...3.0,
+                        step: 0.1
+                    )
+                    Text(String(format: "%.1f×", prefs.config.mouse.smoothScrolling.speedMultiplier))
+                        .monospacedDigit()
+                        .frame(width: 40, alignment: .trailing)
+                }
+
+                HStack {
+                    Text("Momentum")
+                    Slider(
+                        value: Binding(
+                            get: { prefs.config.mouse.smoothScrolling.decayFactor },
+                            set: { prefs.config.mouse.smoothScrolling.decayFactor = $0; prefs.persist() }
+                        ),
+                        in: 0.7...0.98,
+                        step: 0.01
+                    )
+                    Text(String(format: "%.2f", prefs.config.mouse.smoothScrolling.decayFactor))
+                        .monospacedDigit()
+                        .frame(width: 40, alignment: .trailing)
+                }
+                Hint("Higher momentum keeps scrolling longer after you stop turning the wheel.")
             }
         }
     }
 
-    private func addGestureForNextAvailableButton() {
-        prefs.config.mouse.gestureMappings.append(.preset(.spacesAndMissionControl, button: nextPlaceholderButton()))
+    private var tryScrollingSection: some View {
+        Section("Try It") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(1...30, id: \.self) { row in
+                        Text("Scroll test · Line \(row)").frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }.padding()
+            }
+            .frame(height: 130)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
     }
 
-    private func nextPlaceholderButton() -> Int {
-        let usedButtons = Set(prefs.config.mouse.gestureMappings.map { $0.button })
-        return (3...20).first { !usedButtons.contains($0) } ?? 3
+    private var scrollDirectionSection: some View {
+        Section("Scroll Direction") {
+            Toggle("Override the system scroll direction for the mouse", isOn: Binding(
+                get: { prefs.config.mouse.scrollDirection.overrideSystem },
+                set: { prefs.config.mouse.scrollDirection.overrideSystem = $0; prefs.persist() }
+            ))
+            if prefs.config.mouse.scrollDirection.overrideSystem {
+                Picker("Direction", selection: Binding(
+                    get: { prefs.config.mouse.scrollDirection.natural },
+                    set: { prefs.config.mouse.scrollDirection.natural = $0; prefs.persist() }
+                )) {
+                    Text("Natural (content follows finger)").tag(true)
+                    Text("Traditional (scroll bar follows wheel)").tag(false)
+                }
+                .pickerStyle(.radioGroup)
+            }
+        }
     }
-
-    private func propose(_ mapping: MouseGestureMapping, replacing oldID: String?) {
-        pendingMapping = mapping
-        replacedMappingID = oldID
-        let collision = prefs.config.mouse.gestureMappings.contains { $0.id == mapping.id && $0.id != oldID }
-        var candidate = prefs.config
-        candidate.mouse.gestureMappings.removeAll { $0.id == mapping.id || $0.id == oldID }
-        candidate.mouse.gestureMappings.append(mapping)
-        let warnings = candidate.inputWarnings
-        if collision || !warnings.isEmpty {
-            conflictMessage = (collision ? "This input already has a mouse mapping. Saving will replace it.\n\n" : "") + warnings.joined(separator: "\n\n")
-            showingConflict = true
-        } else { commitPendingMapping() }
-    }
-
-    private func commitPendingMapping() {
-        guard let mapping = pendingMapping else { return }
-        prefs.config.mouse.gestureMappings.removeAll { $0.id == mapping.id || $0.id == replacedMappingID }
-        prefs.config.mouse.gestureMappings.append(mapping)
-        prefs.config.mouse.gestureMappings.sort { $0.triggerDisplayName < $1.triggerDisplayName }
-        pendingMapping = nil
-        replacedMappingID = nil
-        prefs.persist()
-    }
-
 }
 
-private enum RecordedMouseInput: Equatable {
+enum RecordedMouseInput: Equatable {
     case mouseButton(Int)
     case keyCombo(HotkeyParser.Combo)
 
@@ -239,29 +113,8 @@ private enum RecordedMouseInput: Equatable {
     }
 }
 
-private extension MouseGestureMapping {
-    var triggerInput: RecordedMouseInput {
-        if let combo = triggerCombo {
-            return .keyCombo(combo)
-        }
-        return .mouseButton(button)
-    }
-
-    mutating func apply(trigger: RecordedMouseInput) {
-        switch trigger {
-        case .mouseButton(let button):
-            self.button = button
-            self.triggerKeyCode = nil
-            self.triggerModifiers = nil
-        case .keyCombo(let combo):
-            self.triggerKeyCode = Int(combo.keyCode)
-            self.triggerModifiers = combo.flags.modifierStrings
-        }
-    }
-}
-
 @MainActor
-private final class MouseButtonRecorder: ObservableObject {
+final class MouseButtonRecorder: ObservableObject {
 
     @Published var errorMessage: String?
     private var isBypassingRemaps = false

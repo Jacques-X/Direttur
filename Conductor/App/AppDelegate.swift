@@ -11,6 +11,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowModule: WindowModule?
     private var stripController: StripController?
     private var stripModule: StripModule?
+    private var shelfController: ShelfController?
+    private var convertController: ConvertController?
+    private var shelfModule: ShelfModule?
 
     /// Longest a single Accessibility request may take before it fails (seconds).
     private static let accessibilityTimeout: Float = 0.5
@@ -29,6 +32,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Set up menu bar icon
         menuBarController = MenuBarController()
+
+        // The shelf watches the mouse itself, so it works before (and without) the event pipeline.
+        let shelf = ShelfController(config: PreferencesStore.shared.config.shelf)
+        ShelfController.current = shelf
+        shelfController = shelf
+        shelf.start()
+
+        // Drag-to-convert watches the mouse itself too.
+        let convert = ConvertController(config: PreferencesStore.shared.config.convert)
+        ConvertController.current = convert
+        convertController = convert
+        convert.start()
 
         NotificationCenter.default.addObserver(self, selector: #selector(configChanged(_:)),
                                                name: .configChanged, object: nil)
@@ -54,9 +69,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyLaunchAtLogin()
     }
 
+    /// conductor:// links (registered in Info.plist).
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls { LinkRouter.handle(url) }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         // Brings any windows parked off-screen by the strip back before quitting.
         stripController?.stop()
+        shelfController?.stop()
+        convertController?.stop()
         EventBus.shared.stop()
     }
 
@@ -93,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         keyboardModule = keyboard
         mouseModule = mouse
         windowModule = windows
+        WindowModule.current = windows
 
         // Windows the strip parked off-screen are stranded if Conductor crashed or was force-quit.
         if WindowRescue.previousSessionEndedUncleanly {
@@ -109,8 +132,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let stripInput = StripModule(config: prefs.config.strip, controller: strip)
         stripModule = stripInput
 
-        bus.replaceConsumers([keyboard, mouse, windows, stripInput])
+        let shelfInput = ShelfModule(config: prefs.config.shelf)
+        shelfModule = shelfInput
+
+        bus.replaceConsumers([keyboard, mouse, windows, stripInput, shelfInput])
         bus.setPauseShortcut(prefs.config.general.pauseShortcut.map(HotkeyParser.Combo.init(keySpec:)))
+        bus.setAutoPauseApps(prefs.config.general.autoPauseBundleIds)
+        bus.setInputNeeds(Self.inputNeeds(prefs.config))
 
         bus.start()
         if prefs.config.strip.enabled { strip.start() }
@@ -121,11 +149,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let cfg = note.object as? ConductorConfig else { return }
         applyLaunchAtLogin()
         EventBus.shared.setPauseShortcut(cfg.general.pauseShortcut.map(HotkeyParser.Combo.init(keySpec:)))
+        EventBus.shared.setAutoPauseApps(cfg.general.autoPauseBundleIds)
+        EventBus.shared.setInputNeeds(Self.inputNeeds(cfg))
         keyboardModule?.update(config: cfg.keyboard)
         mouseModule?.update(config: cfg.mouse)
         windowModule?.update(config: cfg.windows)
         stripModule?.update(config: cfg.strip)
         stripController?.update(config: cfg.strip)
+        shelfModule?.update(config: cfg.shelf)
+        shelfController?.update(config: cfg.shelf)
+        convertController?.update(config: cfg.convert)
     }
 
     // MARK: - Login Item
@@ -145,4 +178,18 @@ extension Notification.Name {
     static let permissionsRevoked = Notification.Name("com.conductor.permissionsRevoked")
     static let retryPipeline = Notification.Name("com.conductor.retryPipeline")
     static let permissionsAllGranted = Notification.Name("com.conductor.permissionsAllGranted")
+}
+
+
+extension AppDelegate {
+    /// Which busy event streams the settings actually use (see `EventBus.InputNeeds`).
+    static func inputNeeds(_ cfg: ConductorConfig) -> EventBus.InputNeeds {
+        let mouse = cfg.mouse.enabled
+        return EventBus.InputNeeds(
+            leftMouseDrags: cfg.windows.enabled && cfg.windows.snapToEdges.enabled,
+            otherMouseDrags: mouse && !(cfg.mouse.gestureMappings.isEmpty && cfg.mouse.buttonMappings.isEmpty),
+            scrolling: (mouse && (cfg.mouse.smoothScrolling.enabled || cfg.mouse.scrollDirection.overrideSystem))
+                || (cfg.strip.enabled && cfg.strip.scrollModifierEnabled)
+        )
+    }
 }

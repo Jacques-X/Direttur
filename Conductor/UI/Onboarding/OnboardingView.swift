@@ -10,9 +10,9 @@ struct OnboardingView: View {
         VStack(spacing: 0) {
             // Title
             VStack(spacing: 8) {
-                Image(systemName: "keyboard.badge.ellipsis")
-                    .font(.system(size: 48))
-                    .foregroundStyle(Color.accentColor)
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 72, height: 72)
                 Text("Welcome to Conductor")
                     .font(.largeTitle.bold())
                 Text("Two permissions are required before Conductor can remap keys and manage windows.")
@@ -71,6 +71,7 @@ struct OnboardingView: View {
             .padding(.bottom, 32)
         }
         .frame(width: 520, height: 460)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(isPresented: $showMigration, onDismiss: onComplete) {
             MigrationView()
         }

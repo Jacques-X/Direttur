@@ -82,6 +82,14 @@ final class WindowMover: ObservableObject {
         return succeeded
     }
 
+    /// Moves a window without resizing it (one Accessibility call, cheap enough for animation frames).
+    @discardableResult
+    func setPosition(_ origin: CGPoint, on window: AXUIElement) -> Bool {
+        var point = origin
+        guard let value = AXValueCreate(.cgPoint, &point) else { return false }
+        return AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value) == .success
+    }
+
     // MARK: - Window identifier (for history keying)
 
     /// Returns a stable identifier for the window.

@@ -4,15 +4,20 @@ import CoreGraphics
 // MARK: - Root
 
 struct ConductorConfig: Codable {
-    var version: Int = 3
+    var version: Int = 6
     var keyboard: KeyboardConfig = KeyboardConfig()
     var windows: WindowsConfig = WindowsConfig()
     var strip: StripConfig = StripConfig()
+    var shelf: ShelfConfig = ShelfConfig()
+    var convert: ConvertConfig = ConvertConfig()
     var mouse: MouseConfig = MouseConfig()
     var general: GeneralConfig = GeneralConfig()
+    /// Bindings that are switched off, or that no module can run. Enabled bindings live in the module
+    /// settings (see `bindings` in Bindings.swift); the file stores them all in one `bindings` list.
+    var disabledBindings: [InputBinding] = []
 
     enum CodingKeys: String, CodingKey {
-        case version, keyboard, windows, strip, mouse, general
+        case version, keyboard, windows, strip, shelf, convert, mouse, general, bindings
     }
 
     init() {}
@@ -24,8 +29,30 @@ struct ConductorConfig: Codable {
         windows = try c.decode(WindowsConfig.self, forKey: .windows)
         // Added in version 3; older files simply don't have it.
         strip = try c.decodeIfPresent(StripConfig.self, forKey: .strip) ?? StripConfig()
+        // Added in version 4; older files simply don't have it.
+        shelf = try c.decodeIfPresent(ShelfConfig.self, forKey: .shelf) ?? ShelfConfig()
+        // Added later; older files simply don't have it.
+        convert = try c.decodeIfPresent(ConvertConfig.self, forKey: .convert) ?? ConvertConfig()
         mouse = try c.decode(MouseConfig.self, forKey: .mouse)
         general = try c.decode(GeneralConfig.self, forKey: .general)
+        // Version 6 keeps every shortcut, remap and mouse mapping in one list. Older files have none
+        // and keep the per-module fields they were decoded with.
+        if let list = try c.decodeIfPresent([InputBinding].self, forKey: .bindings) {
+            applyBindings(list)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(version, forKey: .version)
+        try c.encode(keyboard, forKey: .keyboard)
+        try c.encode(windows, forKey: .windows)
+        try c.encode(strip, forKey: .strip)
+        try c.encode(shelf, forKey: .shelf)
+        try c.encode(convert, forKey: .convert)
+        try c.encode(mouse, forKey: .mouse)
+        try c.encode(general, forKey: .general)
+        try c.encode(bindings, forKey: .bindings)
     }
 }
 
@@ -37,13 +64,34 @@ struct GeneralConfig: Codable {
     /// Pauses and resumes all of Conductor's input handling, and keeps working while paused.
     /// nil means no shortcut.
     var pauseShortcut: KeySpec? = GeneralConfig.defaultPauseShortcut
+    /// Brief on-screen messages such as "Paused" or "Window pinned".
+    var showToasts: Bool = true
+    /// Apps that pause Conductor while they are in front (bundle ids; "com.example.*" works too).
+    var autoPauseBundleIds: [String] = GeneralConfig.defaultAutoPauseBundleIds
+    /// Respond to conductor:// links.
+    var linksEnabled: Bool = true
+    /// Let links add, convert or merge files without asking each time.
+    var linksMayUseFiles: Bool = false
 
-    static let defaultPauseShortcut = KeySpec(key: "p", modifiers: ["ctrl", "option", "cmd"])
+    /// DaVinci Resolve (Studio and the free version): its timeline uses Option-scroll and ⌘[ / ⌘].
+    static let defaultAutoPauseBundleIds = ["com.blackmagic-design.DaVinciResolve",
+                                            "com.blackmagic-design.DaVinciResolveLite"]
+
+    /// No pause shortcut by default (the pause button in the menu bar is always there).
+    static let defaultPauseShortcut: KeySpec? = nil
+    /// The shortcut earlier versions set up by default; config version 5 clears an untouched one.
+    static let previousDefaultPauseShortcut = KeySpec(key: "p", modifiers: ["ctrl", "option"])
+    /// The earlier three-modifier default; an untouched saved value is moved to the current default on load.
+    static let legacyPauseShortcut = KeySpec(key: "p", modifiers: ["ctrl", "option", "cmd"])
 
     enum CodingKeys: String, CodingKey {
         case launchAtLogin = "launch_at_login"
         case showMenuBarIcon = "show_menu_bar_icon"
         case pauseShortcut = "pause_shortcut"
+        case showToasts = "show_toasts"
+        case autoPauseBundleIds = "auto_pause_bundle_ids"
+        case linksEnabled = "links_enabled"
+        case linksMayUseFiles = "links_may_use_files"
     }
 
     init() {}
@@ -55,17 +103,26 @@ struct GeneralConfig: Codable {
         // Missing (older files) → the default shortcut; an explicit null → no shortcut.
         if c.contains(.pauseShortcut) {
             pauseShortcut = try c.decodeIfPresent(KeySpec.self, forKey: .pauseShortcut)
+            if pauseShortcut == Self.legacyPauseShortcut { pauseShortcut = Self.defaultPauseShortcut }
         } else {
             pauseShortcut = Self.defaultPauseShortcut
         }
+        showToasts = try c.decodeIfPresent(Bool.self, forKey: .showToasts) ?? true
+        autoPauseBundleIds = try c.decodeIfPresent([String].self, forKey: .autoPauseBundleIds)
+            ?? Self.defaultAutoPauseBundleIds
+        linksEnabled = try c.decodeIfPresent(Bool.self, forKey: .linksEnabled) ?? true
+        linksMayUseFiles = try c.decodeIfPresent(Bool.self, forKey: .linksMayUseFiles) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(launchAtLogin, forKey: .launchAtLogin)
         try c.encode(showMenuBarIcon, forKey: .showMenuBarIcon)
-        // Written even when nil (as null) so "no shortcut" survives a reload.
-        try c.encode(pauseShortcut, forKey: .pauseShortcut)
+        // The pause shortcut is stored in the file's `bindings` list (version 6).
+        try c.encode(showToasts, forKey: .showToasts)
+        try c.encode(autoPauseBundleIds, forKey: .autoPauseBundleIds)
+        try c.encode(linksEnabled, forKey: .linksEnabled)
+        try c.encode(linksMayUseFiles, forKey: .linksMayUseFiles)
     }
 }
 
@@ -73,6 +130,8 @@ struct GeneralConfig: Codable {
 
 struct KeyboardConfig: Codable {
     var enabled: Bool = true
+    /// Version 6 has no profiles: the one profile here is rebuilt from the file's `bindings` list.
+    /// Older files that have several keep only the active one.
     var activeProfile: String = "default"
     var profiles: [KeyboardProfile] = [KeyboardProfile()]
 
@@ -80,6 +139,20 @@ struct KeyboardConfig: Codable {
         case enabled
         case activeProfile = "active_profile"
         case profiles
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        activeProfile = try c.decodeIfPresent(String.self, forKey: .activeProfile) ?? "default"
+        profiles = try c.decodeIfPresent([KeyboardProfile].self, forKey: .profiles) ?? [KeyboardProfile()]
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(enabled, forKey: .enabled)
     }
 
     var currentProfile: KeyboardProfile? {
@@ -147,12 +220,16 @@ struct ComplexModification: Codable, Identifiable {
     var tapThresholdMs: Int = 200
     var sequence: [KeySpec]?
     var sequenceWindowMs: Int?
+    /// For a sequence: what to do when it is typed, instead of typing `tap` (any action, such as a window
+    /// move). nil types `tap`.
+    var action: BindingAction? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, description, enabled, type, from, tap, hold
         case tapThresholdMs = "tap_threshold_ms"
         case sequence
         case sequenceWindowMs = "sequence_window_ms"
+        case action
     }
 }
 
@@ -172,14 +249,66 @@ struct AppSpecificRules: Codable, Identifiable {
 
 struct WindowsConfig: Codable {
     var enabled: Bool = true
-    var shortcuts: [WindowShortcut] = WindowShortcut.rectangleDefaults
+    var shortcuts: [WindowShortcut] = WindowShortcut.defaults
     var snapToEdges: SnapToEdgesConfig = SnapToEdgesConfig()
     var undoHistoryDepth: Int = 10
+    /// Pressing a half shortcut again steps through ½ → ⅔ → ⅓.
+    var cycleHalves: Bool = true
+    /// After ⅓, pressing again moves the window to the next display in that direction.
+    var edgeMovesToNextDisplay: Bool = false
+    /// Snaps, Maximize, Center and Undo glide into place instead of jumping.
+    var animate: Bool = true
+    var animationDurationMs: Int = 150
+    /// Quit an app when its last window is closed.
+    var quitOnClose: Bool = false
+    /// Apps that keep running with no windows (Finder can't be quit).
+    var quitOnCloseExcluded: [String] = WindowsConfig.defaultQuitOnCloseExcluded
+
+    static let defaultQuitOnCloseExcluded = ["com.apple.finder"]
 
     enum CodingKeys: String, CodingKey {
         case enabled, shortcuts
         case snapToEdges = "snap_to_edges"
         case undoHistoryDepth = "undo_history_depth"
+        case cycleHalves = "cycle_halves"
+        case edgeMovesToNextDisplay = "edge_moves_to_next_display"
+        case animate
+        case animationDurationMs = "animation_duration_ms"
+        case quitOnClose = "quit_on_close"
+        case quitOnCloseExcluded = "quit_on_close_excluded"
+    }
+}
+
+// In an extension so the memberwise and default initializers stay available.
+extension WindowsConfig {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        shortcuts = try c.decodeIfPresent([WindowShortcut].self, forKey: .shortcuts) ?? WindowShortcut.defaults
+        snapToEdges = try c.decodeIfPresent(SnapToEdgesConfig.self, forKey: .snapToEdges) ?? SnapToEdgesConfig()
+        undoHistoryDepth = try c.decodeIfPresent(Int.self, forKey: .undoHistoryDepth) ?? 10
+        // Added later; older files simply don't have them.
+        cycleHalves = try c.decodeIfPresent(Bool.self, forKey: .cycleHalves) ?? true
+        edgeMovesToNextDisplay = try c.decodeIfPresent(Bool.self, forKey: .edgeMovesToNextDisplay) ?? false
+        animate = try c.decodeIfPresent(Bool.self, forKey: .animate) ?? true
+        animationDurationMs = try c.decodeIfPresent(Int.self, forKey: .animationDurationMs) ?? 150
+        quitOnClose = try c.decodeIfPresent(Bool.self, forKey: .quitOnClose) ?? false
+        quitOnCloseExcluded = try c.decodeIfPresent([String].self, forKey: .quitOnCloseExcluded)
+            ?? WindowsConfig.defaultQuitOnCloseExcluded
+    }
+
+    /// The shortcuts are stored in the file's `bindings` list (version 6).
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(snapToEdges, forKey: .snapToEdges)
+        try c.encode(undoHistoryDepth, forKey: .undoHistoryDepth)
+        try c.encode(cycleHalves, forKey: .cycleHalves)
+        try c.encode(edgeMovesToNextDisplay, forKey: .edgeMovesToNextDisplay)
+        try c.encode(animate, forKey: .animate)
+        try c.encode(animationDurationMs, forKey: .animationDurationMs)
+        try c.encode(quitOnClose, forKey: .quitOnClose)
+        try c.encode(quitOnCloseExcluded, forKey: .quitOnCloseExcluded)
     }
 }
 
@@ -191,6 +320,18 @@ struct WindowShortcut: Codable, Identifiable {
 
     var keyCode: CGKeyCode { KeyCodes.code(for: key) ?? 0 }
     var cgFlags: CGEventFlags { CGEventFlags(modifierStrings: modifiers) }
+
+    /// The window actions bound out of the box: halves, quarters, Maximize and Center.
+    /// Everything else stays available to bind in Settings (or via "Restore Rectangle Defaults").
+    static let defaultActions: Set<WindowAction> = [
+        .leftHalf, .rightHalf, .topHalf, .bottomHalf,
+        .topLeft, .topRight, .bottomLeft, .bottomRight,
+        .maximize, .center,
+    ]
+
+    static var defaults: [WindowShortcut] {
+        rectangleDefaults.filter { defaultActions.contains($0.action) }
+    }
 
     static var rectangleDefaults: [WindowShortcut] {
         [
@@ -204,8 +345,8 @@ struct WindowShortcut: Codable, Identifiable {
             .init(action: .bottomRight, key: "k", modifiers: ["ctrl", "option"]),
             .init(action: .maximize, key: "return", modifiers: ["ctrl", "option"]),
             .init(action: .maximizeHeight, key: "up", modifiers: ["ctrl", "option", "shift"]),
-            .init(action: .moveToPrevDisplay, key: "left", modifiers: ["ctrl", "option", "cmd"]),
-            .init(action: .moveToNextDisplay, key: "right", modifiers: ["ctrl", "option", "cmd"]),
+            .init(action: .moveToPrevDisplay, key: "left", modifiers: ["ctrl", "option", "shift"]),
+            .init(action: .moveToNextDisplay, key: "right", modifiers: ["ctrl", "option", "shift"]),
             .init(action: .makeLarger, key: "equal_sign", modifiers: ["ctrl", "option"]),
             .init(action: .makeSmaller, key: "hyphen", modifiers: ["ctrl", "option"]),
             .init(action: .center, key: "c", modifiers: ["ctrl", "option"]),
@@ -349,6 +490,14 @@ struct MouseConfig: Codable {
         buttonMappings = try values.decodeIfPresent([ButtonMapping].self, forKey: .buttonMappings) ?? []
         gestureMappings = try values.decodeIfPresent([MouseGestureMapping].self, forKey: .gestureMappings) ?? []
     }
+
+    /// Button and gesture mappings are stored in the file's `bindings` list (version 6).
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(smoothScrolling, forKey: .smoothScrolling)
+        try c.encode(scrollDirection, forKey: .scrollDirection)
+    }
 }
 
 struct SmoothScrollingConfig: Codable {
@@ -450,8 +599,33 @@ struct MouseGestureMapping: Codable, Identifiable, Equatable {
     var upAction: MouseButtonAction = .none
     var downAction: MouseButtonAction = .none
     var dragThresholdPx: Double = 24
+    /// Actions other than the built-in system ones, by direction (a window move, a strip action, typing a
+    /// key…). They come from the Shortcuts list and win over the slot of the same direction.
+    var extraActions: [GestureDirection: BindingAction] = [:]
+
+    // `extraActions` is rebuilt from the bindings and never stored in this shape.
+    enum CodingKeys: String, CodingKey {
+        case button, triggerKeyCode, triggerModifiers, preset
+        case clickAction, holdAction, leftAction, rightAction, upAction, downAction
+        case dragThresholdPx
+    }
 
     var isKeyboardTrigger: Bool { triggerKeyCode != nil }
+
+    /// What the gesture does in `direction`, or nil when that slot is empty.
+    func resolvedAction(_ direction: GestureDirection) -> BindingAction? {
+        if let extra = extraActions[direction] { return extra }
+        let slot: MouseButtonAction
+        switch direction {
+        case .click: slot = clickAction
+        case .hold: slot = holdAction
+        case .left: slot = leftAction
+        case .right: slot = rightAction
+        case .up: slot = upAction
+        case .down: slot = downAction
+        }
+        return slot == .none ? nil : .system(slot)
+    }
 
     var triggerID: String {
         if let triggerKeyCode {
@@ -459,13 +633,6 @@ struct MouseGestureMapping: Codable, Identifiable, Equatable {
             return "key:\(triggerKeyCode):\(modifiers)"
         }
         return "button:\(button)"
-    }
-
-    var triggerDisplayName: String {
-        if let combo = triggerCombo {
-            return combo.displayString
-        }
-        return "Button \(button)"
     }
 
     var triggerCombo: HotkeyParser.Combo? {
@@ -540,7 +707,7 @@ extension ConductorConfig {
         func unique(_ ids: [String]) throws {
             try require(Set(ids).count == ids.count, "Duplicate rule or profile identifiers.")
         }
-        try require(version == 3, "Unsupported configuration version \(version).")
+        try require(version == 6, "Unsupported configuration version \(version).")
         try require(keyboard.currentProfile != nil, "The active keyboard profile does not exist.")
         try unique(keyboard.profiles.map(\.id))
         for profile in keyboard.profiles {
@@ -565,7 +732,8 @@ extension ConductorConfig {
                     for key in rule.sequence ?? [] { try validateKey(key) }
                     try require((50...5000).contains(rule.sequenceWindowMs ?? 750), "Sequence timeout must be 50–5000 ms.")
                 }
-                try require(rule.tap != nil, "Rules need an output key.")
+                try require(rule.tap != nil || (rule.type == .sequence && rule.action != nil),
+                            "Rules need an output key.")
                 if let tap = rule.tap { try validateKey(tap) }
                 try require((50...5000).contains(rule.tapThresholdMs), "Tap timeout must be 50–5000 ms.")
             }
@@ -575,6 +743,7 @@ extension ConductorConfig {
         }
         try require((1...100).contains(windows.undoHistoryDepth), "Undo history must be 1–100.")
         try require((0.001...0.25).contains(windows.snapToEdges.thresholdFraction), "Invalid snap threshold.")
+        try require((0...1000).contains(windows.animationDurationMs), "Window animation must be 0–1000 ms.")
         if let pause = general.pauseShortcut {
             try validateKey(pause)
             try require(!pause.modifiers.isEmpty, "The pause shortcut needs at least one modifier key.")
@@ -590,8 +759,16 @@ extension ConductorConfig {
         for shortcut in strip.shortcuts {
             try validateKey(KeySpec(key: shortcut.key, modifiers: shortcut.modifiers))
         }
+        if let shortcut = shelf.shortcut {
+            try validateKey(shortcut)
+            try require(!shortcut.modifiers.isEmpty, "The shelf shortcut needs at least one modifier key.")
+        }
+        try require((100...2000).contains(shelf.hoverDelayMs), "Shelf hover delay must be 100–2000 ms.")
         try require((0.1...10).contains(mouse.smoothScrolling.speedMultiplier), "Invalid scroll speed.")
         try require((0...0.999).contains(mouse.smoothScrolling.decayFactor), "Scroll momentum must be below 1.")
+        for binding in disabledBindings {
+            for spec in binding.keySpecs { try validateKey(spec) }
+        }
         try unique(mouse.gestureMappings.map(\.id))
         for mapping in mouse.gestureMappings {
             try require((0...31).contains(mapping.button), "Invalid mouse button.")
@@ -644,9 +821,14 @@ extension ConductorConfig {
         if let pause = general.pauseShortcut {
             downstream.append(Input(combo: .init(keySpec: pause), label: "pause shortcut"))
         }
+        if shelf.enabled, let shortcut = shelf.shortcut {
+            downstream.append(Input(combo: .init(keySpec: shortcut), label: "shelf shortcut"))
+        }
         if mouse.enabled {
             for mapping in mouse.gestureMappings {
-                if let combo = mapping.triggerCombo { downstream.append(Input(combo: combo, label: "mouse action ‘\(mapping.clickAction.displayName)’")) }
+                if let combo = mapping.triggerCombo, let action = mapping.resolvedAction(.click) {
+                    downstream.append(Input(combo: combo, label: "key action ‘\(action.title)’"))
+                }
             }
         }
         if windows.enabled {
@@ -678,5 +860,36 @@ extension ConductorConfig {
             }
         }
         return Array(Set(warnings)).sorted()
+    }
+}
+
+// MARK: - Version 5: fewer shortcuts
+
+extension ConductorConfig {
+    /// Unbinds everything except the window halves, quarters, Maximize and Center: strip shortcuts,
+    /// the pause and shelf shortcuts, the Caps Lock / ⌘-tap → Escape remaps and the side mouse
+    /// buttons' Back / Forward. The actions themselves stay and can be bound again in Settings.
+    mutating func slimDownShortcuts() {
+        windows.shortcuts.removeAll { !WindowShortcut.defaultActions.contains($0.action) }
+        strip.shortcuts = []
+        shelf.shortcut = nil
+        general.pauseShortcut = nil
+
+        let escape = KeySpec(key: "escape", modifiers: [])
+        for i in keyboard.profiles.indices {
+            keyboard.profiles[i].simpleRemaps.removeAll {
+                $0.from == KeySpec(key: "caps_lock", modifiers: []) && $0.to == escape
+            }
+            keyboard.profiles[i].complexModifications.removeAll {
+                $0.id == "cmd_tap_escape" || ($0.type == .tapHold && $0.from.key == "left_cmd" && $0.tap == escape)
+            }
+        }
+
+        let backForward: Set<MouseButtonAction> = [.back, .forward]
+        mouse.buttonMappings.removeAll { backForward.contains($0.action) }
+        mouse.gestureMappings.removeAll { m in
+            !m.isKeyboardTrigger && backForward.contains(m.clickAction)
+                && [m.holdAction, m.leftAction, m.rightAction, m.upAction, m.downAction].allSatisfy { $0 == .none }
+        }
     }
 }

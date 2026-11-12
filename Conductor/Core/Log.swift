@@ -10,4 +10,5 @@ enum Log {
     static let strip = Logger(subsystem: subsystem, category: "strip")
     static let config = Logger(subsystem: subsystem, category: "config")
     static let migration = Logger(subsystem: subsystem, category: "migration")
+    static let links = Logger(subsystem: subsystem, category: "links")
 }

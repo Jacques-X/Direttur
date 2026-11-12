@@ -1,0 +1,127 @@
+import AppKit
+
+/// Runs `conductor://` links: from a Terminal (`open "conductor://window/left-half"`), Raycast or Alfred,
+/// a Stream Deck, the Shortcuts app's Open URL, or a link in a note.
+///
+/// Links that only move windows or show things run straight away. Links that read or write files ask
+/// first, unless that is allowed in General settings. No link can run a shell command.
+@MainActor
+enum LinkRouter {
+
+    static func handle(_ url: URL) {
+        let general = PreferencesStore.shared.config.general
+        guard general.linksEnabled else {
+            Log.links.notice("Ignored a link because links are switched off: \(url.absoluteString, privacy: .public)")
+            return
+        }
+        Log.links.notice("Link: \(url.absoluteString, privacy: .public)")
+
+        let command: LinkCommand
+        do {
+            command = try LinkCommand.parse(url)
+        } catch {
+            Log.links.error("Unrecognised link: \(String(describing: error), privacy: .public)")
+            Toast.shared.show("Conductor doesn't recognise this link", symbol: "questionmark.circle")
+            return
+        }
+        if command.safety == .touchesFiles, !general.linksMayUseFiles, !confirm(command) { return }
+        run(command)
+    }
+
+    private static func run(_ command: LinkCommand) {
+        switch command {
+        case .action(let action):
+            ActionRunner.runOnMain(action)
+
+        case .pause:
+            EventBus.shared.setPaused(true)
+        case .resume:
+            EventBus.shared.setPaused(false)
+
+        case .shelfOpen:
+            if let shelf = ShelfController.current, shelf.model.phase != .tray { shelf.toggle() }
+        case .shelfClose:
+            ShelfController.current?.close()
+        case .shelfAddText(let text):
+            if ShelfStore.shared.addText(text) != nil { Toast.shared.show("Added to the shelf", symbol: "tray.and.arrow.down") }
+        case .shelfAddURL(let link):
+            if ShelfStore.shared.addURL(link) != nil { Toast.shared.show("Added to the shelf", symbol: "tray.and.arrow.down") }
+        case .shelfAddFiles(let files):
+            let added = files.compactMap { ShelfStore.shared.addFile($0) }.count
+            Toast.shared.show(added == 0 ? "Nothing new to add" : (added == 1 ? "Added 1 file to the shelf" : "Added \(added) files to the shelf"),
+                              symbol: "tray.and.arrow.down")
+
+        case .convert(let files, let target):
+            let existing = files.filter { FileManager.default.fileExists(atPath: $0.path) }
+            guard !existing.isEmpty, ConvertTarget.targets(for: existing).contains(target) else {
+                Toast.shared.show("These files can't be converted to \(target.label)", symbol: "exclamationmark.triangle.fill")
+                return
+            }
+            ConvertController.current?.run(.convert(target), on: existing)
+        case .merge(let files):
+            let existing = files.filter { FileManager.default.fileExists(atPath: $0.path) }
+            guard FileAction.canMerge(existing) else {
+                Toast.shared.show("Merging needs two or more PDFs or images", symbol: "exclamationmark.triangle.fill")
+                return
+            }
+            ConvertController.current?.run(.action(.merge), on: existing)
+
+        case .settings(let pane):
+            if let pane { SettingsRouter.shared.open(pane: pane) }
+            SettingsWindowController.shared.show()
+
+        case .module(let name, let change):
+            // `input` is Keyboard, Mouse and Windows together, like its tile in the menu bar.
+            let keyPaths = name == "input"
+                ? SettingsView.Tab.input.modules.map(\.enabledKeyPath)
+                : moduleSwitch(name).map { [$0] } ?? []
+            guard !keyPaths.isEmpty else { return }
+            let store = PreferencesStore.shared
+            let isOn = keyPaths.contains { store.config[keyPath: $0] }
+            let wanted: Bool
+            switch change {
+            case .on: wanted = true
+            case .off: wanted = false
+            case .toggle: wanted = !isOn
+            }
+            guard keyPaths.contains(where: { store.config[keyPath: $0] != wanted }) else { return }
+            for keyPath in keyPaths { store.config[keyPath: keyPath] = wanted }
+            store.persist()
+            Toast.shared.show("\(name.capitalized) \(wanted ? "on" : "off")", symbol: wanted ? "checkmark.circle" : "circle.slash")
+        }
+    }
+
+    private static func moduleSwitch(_ name: String) -> WritableKeyPath<ConductorConfig, Bool>? {
+        switch name {
+        case "keyboard": return \ConductorConfig.keyboard.enabled
+        case "windows": return \ConductorConfig.windows.enabled
+        case "strip": return \ConductorConfig.strip.enabled
+        case "shelf": return \ConductorConfig.shelf.enabled
+        case "mouse": return \ConductorConfig.mouse.enabled
+        case "convert": return \ConductorConfig.convert.enabled
+        default: return nil
+        }
+    }
+
+    /// Asks before a link uses files, naming them.
+    private static func confirm(_ command: LinkCommand) -> Bool {
+        let files: [URL]
+        let what: String
+        switch command {
+        case .shelfAddFiles(let list): files = list; what = "add to the shelf"
+        case .convert(let list, let target): files = list; what = "convert to \(target.label)"
+        case .merge(let list): files = list; what = "merge into a PDF"
+        default: return true
+        }
+        let names = files.prefix(8).map { $0.path }.joined(separator: "\n")
+        let more = files.count > 8 ? "\n…and \(files.count - 8) more" : ""
+        let alert = NSAlert()
+        alert.messageText = "A link wants to \(what) these files"
+        alert.informativeText = names + more + "\n\nAllow it only if you started it."
+        alert.addButton(withTitle: "Allow")
+        alert.addButton(withTitle: "Cancel")
+        alert.alertStyle = .warning
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}

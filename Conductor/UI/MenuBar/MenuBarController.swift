@@ -23,8 +23,8 @@ final class SettingsWindowController: NSWindowController {
         window.styleMask = [.titled, .closable, .resizable, .fullSizeContentView]
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.setContentSize(NSSize(width: 720, height: 540))
-        window.minSize = NSSize(width: 420, height: 480)
+        window.setContentSize(NSSize(width: 860, height: 620))
+        window.minSize = NSSize(width: 720, height: 520)
         window.center()
         window.isReleasedWhenClosed = false
         super.init(window: window)
@@ -39,7 +39,9 @@ final class SettingsWindowController: NSWindowController {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func show() {
+    /// Shows the settings window, optionally on a specific pane.
+    func show(tab: SettingsView.Tab? = nil) {
+        if let tab { SettingsRouter.shared.tab = tab }
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         if #available(macOS 14.0, *) {
@@ -75,6 +77,7 @@ final class MenuBarController {
     private var contextMenu: NSMenu?
     private var pauseItem: NSMenuItem?
     private var pauseObserver: AnyCancellable?
+    private var manualPauseObserver: AnyCancellable?
 
     init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -92,13 +95,61 @@ final class MenuBarController {
         }
         buildMenu()
 
-        // While paused the icon is dimmed, so it is obvious that remaps and shortcuts are off.
-        pauseObserver = EventBus.shared.$isPaused
+        // While paused the icon gets a slash and dims, so it is obvious that remaps and shortcuts
+        // are off; the tooltip says whether you paused it or an app on the auto-pause list did.
+        let bus = EventBus.shared
+        pauseObserver = Publishers.CombineLatest3(bus.$isPaused, bus.$isManuallyPaused, bus.$autoPausedFor)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] paused in
-                self?.statusItem?.button?.appearsDisabled = paused
-                self?.pauseItem?.title = paused ? "Resume Conductor" : "Pause Conductor"
+            .sink { [weak self] paused, manual, app in
+                guard let self, let button = self.statusItem?.button else { return }
+                button.image = paused ? self.pausedGlyph : self.glyph
+                button.appearsDisabled = paused
+                button.toolTip = manual ? "Conductor is paused"
+                    : app.map { "Conductor is paused while \($0) is in front" } ?? "Conductor"
+                self.pauseItem?.title = manual ? "Resume Conductor" : "Pause Conductor"
             }
+        // A pause or resume by hand gets a brief on-screen message. Switching to an app on the
+        // auto-pause list happens all the time, so that only shows in the icon.
+        manualPauseObserver = bus.$isManuallyPaused
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { manual in
+                if manual {
+                    Toast.shared.show("Conductor paused", symbol: "pause.fill")
+                } else if let app = EventBus.shared.autoPausedFor {
+                    Toast.shared.show("Still paused while \(app) is in front", symbol: "pause.fill")
+                } else {
+                    Toast.shared.show("Conductor resumed", symbol: "play.fill")
+                }
+            }
+    }
+
+    /// The menu bar glyph, and the same with a slash through it for "paused".
+    private lazy var glyph: NSImage? = statusItem?.button?.image
+    private lazy var pausedGlyph: NSImage? = glyph.map(MenuBarController.slashed)
+
+    private static func slashed(_ base: NSImage) -> NSImage {
+        let size = base.size
+        let image = NSImage(size: size, flipped: false) { rect in
+            base.draw(in: rect)
+            let slash = NSBezierPath()
+            slash.move(to: CGPoint(x: rect.minX + 1.5, y: rect.maxY - 1.5))
+            slash.line(to: CGPoint(x: rect.maxX - 1.5, y: rect.minY + 1.5))
+            slash.lineCapStyle = .round
+            // Cut a gap around the slash so it reads clearly against the glyph, then draw it.
+            NSGraphicsContext.current?.compositingOperation = .destinationOut
+            slash.lineWidth = 3.5
+            slash.stroke()
+            NSGraphicsContext.current?.compositingOperation = .sourceOver
+            NSColor.black.setStroke()
+            slash.lineWidth = 1.5
+            slash.stroke()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Conductor (paused)"
+        return image
     }
 
     // MARK: - Popover

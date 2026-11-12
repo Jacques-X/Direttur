@@ -3,7 +3,8 @@ import ScreenCaptureKit
 
 /// Live pictures of windows for the overview. Needs the Screen Recording permission; without it
 /// (or before macOS 14) the overview shows app icons instead.
-final class OverviewThumbnails {
+/// Only touched from the main thread; the capture work hops back there before using it.
+final class OverviewThumbnails: @unchecked Sendable {
 
     /// Latest picture per window key, so reopening the overview shows something immediately.
     private(set) var cache: [String: NSImage] = [:]
@@ -30,6 +31,7 @@ final class OverviewThumbnails {
         var wanted: [CGWindowID: String] = [:]
         for target in targets { wanted[target.id] = target.key }
 
+        nonisolated(unsafe) let deliver = deliver
         Task { [weak self] in
             guard let content = try? await SCShareableContent.excludingDesktopWindows(
                 false, onScreenWindowsOnly: false)

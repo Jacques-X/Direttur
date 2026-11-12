@@ -8,8 +8,12 @@ struct StripItem: Codable, Equatable {
     /// Fraction of the usable screen width (see `StripLayout`).
     var widthFraction: Double
     /// When true the window gets a slot as wide as the whole screen. The window itself can be
-    /// narrower (resize it freely); it sits centered in its own screen-wide slot.
+    /// narrower (resize it freely); it sits where you put it in its own screen-wide slot.
     var ownScreen: Bool = false
+    /// Where the window sits in the free space of its slot: 0 is against the left (top) edge,
+    /// 1 against the right (bottom) edge, nil centred. Set by dragging the window within its slot.
+    var anchorX: Double?
+    var anchorY: Double?
     /// Window height in points; nil means the full height of the screen.
     var height: Double?
     /// Maximized (⌃⌥↩): fills the whole visible screen, ignoring the strip's edge padding,
@@ -37,6 +41,8 @@ struct StripItem: Codable, Equatable {
         ownScreen = try c.decodeIfPresent(Bool.self, forKey: .ownScreen) ?? false
         height = try c.decodeIfPresent(Double.self, forKey: .height)
         maximized = try c.decodeIfPresent(Bool.self, forKey: .maximized) ?? false
+        anchorX = try c.decodeIfPresent(Double.self, forKey: .anchorX)
+        anchorY = try c.decodeIfPresent(Double.self, forKey: .anchorY)
     }
 }
 

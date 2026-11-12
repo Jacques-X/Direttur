@@ -162,7 +162,8 @@ final class ConfigurationRecoveryTests: XCTestCase {
     func testBundledDefaultsAreValid() throws {
         let resource = try XCTUnwrap(Bundle.main.url(forResource: "DefaultConfig", withExtension: "json"))
         let config = try PreferencesStore.decode(Data(contentsOf: resource))
-        XCTAssertFalse(config.keyboard.currentProfile!.simpleRemaps.isEmpty)
+        XCTAssertNotNil(config.keyboard.currentProfile)
+        XCTAssertEqual(Set(config.windows.shortcuts.map(\.action)), WindowShortcut.defaultActions)
     }
 
     func testValidationRejectsUnknownKeysAndInvalidScrollMomentum() throws {

@@ -1,182 +1,276 @@
 import SwiftUI
 
-/// The menu bar popover: a compact menu. Status at the top, module switches, a few actions, then Settings and Quit.
+/// The menu bar popover. From top to bottom: status and a pause button, the module tiles (Input, Strip, Shelf),
+/// a few actions, then Settings and Quit.
 struct MenuBarPopoverView: View {
 
     @EnvironmentObject var prefs: PreferencesStore
     @EnvironmentObject var permissions: PermissionsManager
     @EnvironmentObject var cleaningMode: KeyboardCleaningMode
     @ObservedObject private var bus = EventBus.shared
+    @ObservedObject private var shelf = ShelfStore.shared
 
-    private var isHealthy: Bool { permissions.allGranted && bus.isRunning }
+    private var status: (text: String, color: Color) {
+        StatusSummary.describe(permissionsGranted: permissions.allGranted,
+                               isRunning: bus.isRunning, isPaused: bus.isPaused)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(spacing: 0) {
             header
-
-            if !isHealthy {
-                problemBanner
-            } else if bus.isPaused {
-                pausedBanner
-            }
-
+            banner
+            moduleGrid
+            Divider().padding(.horizontal, 12)
+            actions
             Divider()
-            VStack(spacing: 0) {
-                moduleToggle("Keyboard", icon: "keyboard", isOn: \.keyboard.enabled)
-                moduleToggle("Windows", icon: "rectangle.3.group", isOn: \.windows.enabled)
-                moduleToggle("Strip", icon: "rectangle.split.3x1", isOn: \.strip.enabled)
-                moduleToggle("Mouse", icon: "cursorarrow", isOn: \.mouse.enabled)
-            }
-            .padding(.vertical, 4)
-
-            if prefs.config.strip.enabled {
-                Divider()
-                HStack(spacing: 8) {
-                    actionButton("Overview", icon: "circle.hexagongrid") { runStripAction(.toggleOverview) }
-                    actionButton("Pin Window", icon: "pin") { runStripAction(.togglePin) }
-                    actionButton("Show Pinned", icon: "pin.fill") { runStripAction(.recallPinned) }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-            }
-
-            Divider()
-
-            menuRow(bus.isPaused ? "Resume Conductor" : "Pause Conductor",
-                    icon: bus.isPaused ? "play.circle" : "pause.circle",
-                    detail: pauseShortcutText) {
-                bus.togglePaused()
-            }
-            .disabled(!bus.isRunning)
-
-            menuRow("Gather Off-Screen Windows", icon: "macwindow.on.rectangle", action: gatherWindows)
-                .disabled(!permissions.hasAccessibility)
-
-            menuRow(cleaningMode.isActive ? "Unlock Keyboard" : "Clean Keyboard",
-                    icon: cleaningMode.isActive ? "lock.open" : "lock",
-                    detail: cleaningMode.isActive ? nil : "30 s",
-                    action: toggleKeyboardCleaningMode)
-                .disabled(!bus.isRunning && !cleaningMode.isActive)
-
-            Divider()
-
-            menuRow("Settings…", icon: "gearshape", detail: "⌘,", action: openSettings)
-            menuRow("Quit Conductor", icon: "power", detail: "⌘Q") { NSApp.terminate(nil) }
+            footer
         }
-        .padding(.bottom, 4)
-        .frame(width: 280)
+        .frame(width: 320)
+        .tint(Brand.accent)
     }
 
-    // MARK: - Pieces
+    // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(isHealthy ? Color.green : Color.orange)
-                .frame(width: 8, height: 8)
-            Text("Conductor").font(.headline)
-            Spacer()
-            Text(statusText).font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-
-    private var statusText: String {
-        if !permissions.allGranted { return "Permission needed" }
-        if !bus.isRunning { return "Not running" }
-        if bus.isPaused { return "Paused" }
-        return "Active"
-    }
-
-    private var pauseShortcutText: String? {
-        prefs.config.general.pauseShortcut.map { HotkeyParser.Combo(keySpec: $0).displayString }
-    }
-
-    private var pausedBanner: some View {
-        HStack {
-            Text("Paused. Remaps, shortcuts and mouse actions are off.")
-                .font(.caption)
-            Spacer()
-            Button("Resume") { bus.setPaused(false) }
-                .controlSize(.small)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color.secondary.opacity(0.15))
-    }
-
-    private func moduleToggle(_ title: String, icon: String, isOn keyPath: WritableKeyPath<ConductorConfig, Bool>) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: icon).frame(width: 18).foregroundStyle(.secondary)
-            Text(title)
-            Spacer()
-            Toggle(title, isOn: Binding(
-                get: { prefs.config[keyPath: keyPath] },
-                set: { value in
-                    prefs.config[keyPath: keyPath] = value
-                    prefs.persist()
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 32, height: 32)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Conductor").font(.headline)
+                HStack(spacing: 5) {
+                    Circle().fill(status.color).frame(width: 6, height: 6)
+                    Text(status.text).font(.caption).foregroundStyle(.secondary)
                 }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 3)
-    }
-
-    private var problemBanner: some View {
-        HStack {
-            Text(!permissions.allGranted ? "Permissions are needed." : "Input processing stopped.")
-                .font(.caption)
+            }
             Spacer()
-            Button(!permissions.allGranted ? "Review" : "Retry") {
-                if !permissions.allGranted { openSettings() }
-                else { NotificationCenter.default.post(name: .retryPipeline, object: nil) }
+            Button {
+                bus.togglePaused()
+            } label: {
+                Image(systemName: bus.isManuallyPaused ? "play.fill" : "pause.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Color.primary.opacity(0.08)))
+                    .contentShape(Circle())
             }
-            .controlSize(.small)
+            .buttonStyle(.plain)
+            .disabled(!bus.isRunning)
+            .help(bus.isManuallyPaused ? "Resume Conductor" : "Pause Conductor")
+            .accessibilityLabel(bus.isManuallyPaused ? "Resume Conductor" : "Pause Conductor")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color.orange.opacity(0.15))
+        .padding(.top, 14)
+        .padding(.bottom, 10)
     }
 
-    private func actionButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: icon)
-                Text(title).font(.caption).lineLimit(1)
+    @ViewBuilder
+    private var banner: some View {
+        if !permissions.allGranted {
+            bannerView(icon: "exclamationmark.triangle.fill", color: .orange,
+                       text: "Conductor needs permissions to work.", button: "Review") {
+                openSettings(.general)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 2)
+        } else if !bus.isRunning {
+            bannerView(icon: "exclamationmark.triangle.fill", color: .orange,
+                       text: "Input processing stopped.", button: "Retry") {
+                NotificationCenter.default.post(name: .retryPipeline, object: nil)
+            }
+        } else if bus.isManuallyPaused {
+            bannerView(icon: "pause.circle.fill", color: .secondary,
+                       text: "Paused. Every key, click and scroll passes through untouched.", button: "Resume") {
+                bus.setPaused(false)
+            }
+        } else if let app = bus.autoPausedFor {
+            bannerView(icon: "pause.circle", color: .secondary,
+                       text: "Paused while \(app) is in front.", button: "Settings") {
+                openSettings(.general)
+            }
         }
-        .controlSize(.regular)
     }
 
-    private func menuRow(_ title: String, icon: String, detail: String? = nil, action: @escaping () -> Void) -> some View {
+    private func bannerView(icon: String, color: Color, text: String, button: String,
+                            action: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon).foregroundStyle(color)
+            Text(text).font(.caption).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button(button, action: action).controlSize(.small)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(color.opacity(0.14)))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
+    // MARK: - Module tiles
+
+    /// Input (Keyboard, Mouse and Windows together), Strip and Shelf, side by side.
+    private var moduleGrid: some View {
+        HStack(spacing: 8) {
+            ForEach(SettingsView.Tab.allCases.filter { $0.isModule }) { tab in moduleTile(tab) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private func moduleTile(_ tab: SettingsView.Tab) -> some View {
+        let isOn = tab.isOn(in: prefs.config)
+        ZStack(alignment: .topTrailing) {
+            Button {
+                withAnimation(Motion.quick) { tab.setOn(!isOn, in: &prefs.config) }
+                prefs.persist()
+            } label: {
+                VStack(alignment: .leading, spacing: 10) {
+                    Image(systemName: tab.icon)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isOn ? Color.white : Color.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(isOn ? AnyShapeStyle(tab.color.gradient) : AnyShapeStyle(Color.primary.opacity(0.1)))
+                        )
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(tab.rawValue).font(.callout.weight(.semibold))
+                        Text(summary(for: tab, isOn: isOn))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(isOn ? tab.color.opacity(0.14) : Color.primary.opacity(0.05))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(isOn ? tab.color.opacity(0.35) : Color.clear, lineWidth: 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(tab.rawValue)
+            .accessibilityValue(isOn ? "On" : "Off")
+            .accessibilityHint("Turns the \(tab.rawValue) module on or off")
+
+            Button {
+                openSettings(tab)
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(4)
+            .help("Open \(tab.rawValue) settings")
+            .accessibilityLabel("Open \(tab.rawValue) settings")
+        }
+    }
+
+    private func summary(for tab: SettingsView.Tab, isOn: Bool) -> String {
+        guard isOn else { return "Off" }
+        switch tab {
+        case .general:
+            return ""
+        case .input:
+            let on = tab.modules.filter { prefs.config[keyPath: $0.enabledKeyPath] }
+            let names = Set(on.map { $0.rawValue.lowercased() })
+            let count = prefs.config.bindings.filter { $0.enabled && names.contains($0.module.rawValue) }.count
+            let shortcuts = count == 1 ? "1 shortcut" : "\(count) shortcuts"
+            return on.count == tab.modules.count ? shortcuts : "\(on.count) of \(tab.modules.count) on"
+        case .strip:
+            return prefs.config.strip.screenPerWindow ? "Full width" : "Tiled"
+        case .shelf:
+            let count = shelf.items.count
+            return count == 0 ? "Empty" : (count == 1 ? "1 item" : "\(count) items")
+        }
+    }
+
+    // MARK: - Actions
+
+    private var actions: some View {
+        VStack(spacing: 0) {
+            actionRow(cleaningMode.isActive ? "Unlock Keyboard" : "Clean Keyboard",
+                      icon: cleaningMode.isActive ? "lock.open" : "lock",
+                      detail: cleaningMode.isActive ? nil : "locks for 30 s",
+                      action: toggleKeyboardCleaningMode)
+                .disabled(!bus.isRunning && !cleaningMode.isActive)
+
+            actionRow("Grab Text", icon: "text.viewfinder", detail: "from the screen", action: grabText)
+
+            actionRow("Gather Off-Screen Windows", icon: "macwindow.on.rectangle", action: gatherWindows)
+                .disabled(!permissions.hasAccessibility)
+        }
+        .padding(6)
+    }
+
+    private func actionRow(_ title: String, icon: String, detail: String? = nil, shortcut: String? = nil,
+                           action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Image(systemName: icon).frame(width: 18).foregroundStyle(.secondary)
+                Image(systemName: icon)
+                    .frame(width: 18)
+                    .foregroundStyle(.secondary)
                 Text(title)
                 Spacer()
                 if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                if let shortcut { KeyCaps(display: shortcut) }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 8)
             .padding(.vertical, 6)
+            .hoverHighlight()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 
+    // MARK: - Footer
+
+    private var footer: some View {
+        HStack {
+            Button {
+                openSettings(.general)
+            } label: {
+                Label("Settings…", systemImage: "gearshape")
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .hoverHighlight()
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            Button {
+                NSApp.terminate(nil)
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Quit")
+                    Text("⌘Q").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .hoverHighlight()
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.03))
+    }
+
     // MARK: - Actions
 
-    private func runStripAction(_ action: StripAction) {
+    private func grabText() {
         NotificationCenter.default.post(name: .closeMenuBarPopover, object: nil)
-        // Let the popover go away first so the action acts on the window you were using.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            StripController.current?.perform(action)
-        }
+        // Let the popover go away first so it isn't in the picture.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { TextGrabber.grabFromScreen() }
     }
 
     private func gatherWindows() {
@@ -185,10 +279,11 @@ struct MenuBarPopoverView: View {
         WindowRescue.gatherOffscreenWindows { StripController.current?.isManaged(windowKey: $0) == true }
     }
 
-    private func openSettings() {
+    private func openSettings(_ tab: SettingsView.Tab) {
         NotificationCenter.default.post(name: .closeMenuBarPopover, object: nil)
-        SettingsWindowController.shared.show()
+        SettingsWindowController.shared.show(tab: tab)
     }
+
 
     private func toggleKeyboardCleaningMode() {
         NotificationCenter.default.post(name: .closeMenuBarPopover, object: nil)

@@ -18,6 +18,7 @@ xcodebuild \
   -scheme Conductor \
   -configuration "$CONFIGURATION" \
   -derivedDataPath "$DERIVED_DATA_PATH" \
+  -skipPackagePluginValidation \
   build
 
 codesign --verify --deep --strict "$BUILT_APP"

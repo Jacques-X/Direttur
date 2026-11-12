@@ -61,7 +61,7 @@ final class PreferencesStore: ObservableObject {
     static func decode(_ data: Data) throws -> ConductorConfig {
         var config = try JSONDecoder().decode(ConductorConfig.self, from: data)
         if config.version < 2 {
-            if config.windows.shortcuts.isEmpty { config.windows.shortcuts = WindowShortcut.rectangleDefaults }
+            if config.windows.shortcuts.isEmpty { config.windows.shortcuts = WindowShortcut.defaults }
             if config.mouse.gestureMappings.isEmpty {
                 config.mouse.gestureMappings = config.mouse.buttonMappings.map {
                     MouseGestureMapping(button: $0.button, clickAction: $0.action)
@@ -71,6 +71,23 @@ final class PreferencesStore: ObservableObject {
         }
         // Version 3 added the window strip. Older files just gain its default (disabled) settings.
         if config.version < 3 { config.version = 3 }
+        // Version 4 added the shelf. Older files just gain its default (disabled) settings.
+        if config.version < 4 { config.version = 4 }
+        // Version 5 trimmed the defaults to the few shortcuts that get used.
+        if config.version < 5 {
+            config.slimDownShortcuts()
+            config.version = 5
+        }
+        // Version 6 moved every shortcut, remap and mouse mapping into one `bindings` list. The decoder
+        // has already read the old per-module fields, so older files only need the new version number.
+        if config.version < 6 { config.version = 6 }
+        // Display moves used ⌃⌥⌘ ←/→; an untouched binding becomes ⌃⌥⇧ ←/→.
+        for i in config.windows.shortcuts.indices {
+            let s = config.windows.shortcuts[i]
+            guard s.action == .moveToPrevDisplay || s.action == .moveToNextDisplay,
+                  Set(s.modifiers) == ["ctrl", "option", "cmd"] else { continue }
+            config.windows.shortcuts[i].modifiers = ["ctrl", "option", "shift"]
+        }
         try config.validate()
         return config
     }

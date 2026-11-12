@@ -45,8 +45,12 @@ struct StripShortcut: Codable, Identifiable, Equatable {
 
     var combo: HotkeyParser.Combo? { HotkeyParser.Combo(key: key, modifiers: modifiers) }
 
-    /// Two-modifier defaults (⌃⌘), kept clear of the Rectangle-style window shortcuts (⌃⌥ + key).
-    static var defaults: [StripShortcut] {
+    /// No strip shortcuts out of the box; Settings can add the suggested set.
+    static var defaults: [StripShortcut] { [] }
+
+    /// Two-modifier suggestions (⌃⌘), kept clear of the Rectangle-style window shortcuts (⌃⌥ + key).
+    /// These were the defaults before config version 5.
+    static var suggested: [StripShortcut] {
         let base = ["ctrl", "cmd"]
         return [
             .init(action: .focusLeft, key: "left", modifiers: base),
@@ -94,6 +98,8 @@ struct StripShortcut: Codable, Identifiable, Equatable {
             .init(action: .toggleOverview, key: "up", modifiers: ctrlCmd),
             .init(action: .togglePin, key: "p", modifiers: ctrlCmd),
         ]
+        // `suggested` itself is not listed: it is what "Use Suggested Shortcuts" puts back, and must stay.
+        // (Older files that still had it as their default are cleared by the version 5 config migration.)
         return [original, original + extra, beforeRecall].map { Set($0.map(\.signature)) }
     }
 
@@ -199,5 +205,23 @@ struct StripConfig: Codable, Equatable {
         scrollModifierEnabled = try c.decodeIfPresent(Bool.self, forKey: .scrollModifierEnabled) ?? true
         scrollModifier = try c.decodeIfPresent(String.self, forKey: .scrollModifier) ?? "option"
         swipe = try c.decodeIfPresent(StripSwipeConfig.self, forKey: .swipe) ?? StripSwipeConfig()
+    }
+
+    /// The shortcuts are stored in the file's `bindings` list (version 6).
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(gap, forKey: .gap)
+        try c.encode(outerPadding, forKey: .outerPadding)
+        try c.encode(widthPresets, forKey: .widthPresets)
+        try c.encode(newWindowWidth, forKey: .newWindowWidth)
+        try c.encode(centerFocused, forKey: .centerFocused)
+        try c.encode(screenPerWindow, forKey: .screenPerWindow)
+        try c.encode(overviewGesture, forKey: .overviewGesture)
+        try c.encode(excludedBundleIds, forKey: .excludedBundleIds)
+        try c.encode(disabledDisplays, forKey: .disabledDisplays)
+        try c.encode(scrollModifierEnabled, forKey: .scrollModifierEnabled)
+        try c.encode(scrollModifier, forKey: .scrollModifier)
+        try c.encode(swipe, forKey: .swipe)
     }
 }

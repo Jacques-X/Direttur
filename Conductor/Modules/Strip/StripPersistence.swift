@@ -6,8 +6,98 @@ struct StripSnapshot: Codable, Equatable {
         var items: [StripItem]
         var offset: Double
     }
-    var version = 1
+    var version = 2
+    /// The layout of the displays that were connected when this was saved.
     var displays: [String: DisplayState] = [:]
+    /// Which display setup `displays` belongs to (see `StripSetups.key`). nil in version 1 files.
+    var setup: String?
+    /// The last layout of every display setup seen, such as "laptop only" and "laptop + external",
+    /// so docking and undocking put windows back where they were on that setup.
+    var setups: [String: [String: DisplayState]] = [:]
+
+    enum CodingKeys: String, CodingKey { case version, displays, setup, setups }
+
+    init(displays: [String: DisplayState] = [:], setup: String? = nil, setups: [String: [String: DisplayState]] = [:]) {
+        self.displays = displays
+        self.setup = setup
+        self.setups = setups
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        displays = try c.decodeIfPresent([String: DisplayState].self, forKey: .displays) ?? [:]
+        // Added in version 2; version 1 files simply don't have them.
+        setup = try c.decodeIfPresent(String.self, forKey: .setup)
+        setups = try c.decodeIfPresent([String: [String: DisplayState]].self, forKey: .setups) ?? [:]
+    }
+
+    /// The saved layout for a display setup: the main layout when it was saved on that setup (or
+    /// in a version 1 file, which only ever had one), else that setup's entry in `setups`.
+    func layout(forSetup key: String) -> [String: DisplayState]? {
+        if setup == nil || setup == key { return displays.isEmpty ? setups[key] : displays }
+        return setups[key]
+    }
+}
+
+/// Strip layouts per display setup.
+enum StripSetups {
+
+    /// A display setup is identified by which displays are connected.
+    static func key(for displayIDs: [String]) -> String {
+        displayIDs.sorted().joined(separator: "+")
+    }
+
+    /// Rearranges the strips for a display setup that has a saved layout.
+    ///
+    /// Each saved entry takes the matching window (same window, else same app and title, else same
+    /// app), in saved order and with its saved width and height. Windows the saved layout doesn't
+    /// mention stay on their display if it is still connected, else go to `connected.first` (the
+    /// main display), after the restored ones. Only connected displays appear in the result.
+    static func arrange(current: [String: [StripItem]], saved: [String: [StripItem]],
+                        connected: [String]) -> [String: [StripItem]] {
+        let valid = Set(connected)
+        // Every window on a strip now, with its display, in a stable order.
+        var pool: [(display: String, item: StripItem)] = current.keys.sorted().flatMap { id in
+            (current[id] ?? []).map { (display: id, item: $0) }
+        }
+        let targets = saved.keys.sorted().filter(valid.contains)
+
+        // Three passes, strictest match first, so a loose match can't take a window an exact one needs.
+        var chosen: [String: [Int: StripItem]] = [:]     // display → saved position → window
+        let passes: [(StripItem, StripItem) -> Bool] = [
+            { $0.key == $1.key },
+            { $0.bundleId == $1.bundleId && $0.title == $1.title },
+            { $0.bundleId == $1.bundleId },
+        ]
+        for matches in passes {
+            for display in targets {
+                for (position, entry) in (saved[display] ?? []).enumerated() where chosen[display]?[position] == nil {
+                    guard let index = pool.firstIndex(where: { matches(entry, $0.item) }) else { continue }
+                    var item = pool.remove(at: index).item
+                    item.widthFraction = entry.widthFraction
+                    item.ownScreen = entry.ownScreen
+                    item.height = entry.height
+                    item.maximized = entry.maximized
+                    chosen[display, default: [:]][position] = item
+                }
+            }
+        }
+
+        var result: [String: [StripItem]] = [:]
+        for display in targets {
+            let picked = chosen[display] ?? [:]
+            result[display] = picked.keys.sorted().compactMap { picked[$0] }
+        }
+        // Windows still on a connected display keep it; then the ones from displays that went away.
+        for (display, item) in pool where valid.contains(display) {
+            result[display, default: []].append(item)
+        }
+        for (display, item) in pool where !valid.contains(display) {
+            result[connected.first ?? display, default: []].append(item)
+        }
+        return result
+    }
 }
 
 /// Remembers the saved order and widths until the matching windows reappear after a restart.
@@ -34,11 +124,6 @@ struct RestorePlan {
         byDisplay = snapshot.displays.mapValues { state in
             state.items.enumerated().map { Entry(item: $1, rank: $0) }
         }
-    }
-
-    /// True while saved windows are still waiting to reappear.
-    var hasUnclaimed: Bool {
-        byDisplay.values.contains { $0.contains { !$0.consumed } }
     }
 
     /// Saved windows still waiting for their apps, per display, in saved order.
@@ -95,7 +180,7 @@ final class StripPersistence {
     func load() -> StripSnapshot? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         guard let snapshot = try? JSONDecoder().decode(StripSnapshot.self, from: data),
-              snapshot.version == 1
+              snapshot.version == 1 || snapshot.version == 2
         else { return nil }
         return snapshot
     }

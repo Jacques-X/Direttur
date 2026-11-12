@@ -19,7 +19,7 @@ final class ButtonMapper {
         let start: CGPoint
         let downAt: Date
         var claimedDirection = false
-        var directionAction: MouseButtonAction?
+        var directionAction: BindingAction?
     }
 
     func update(mappings: [MouseGestureMapping], legacyMappings: [ButtonMapping] = []) {
@@ -63,20 +63,24 @@ final class ButtonMapper {
 
         case .otherMouseDragged:
             guard var activeGesture else { return event }
-            if let action = activeGesture.directionAction {
-                if action.isContinuousScroll { executeAction(action) }
+            // Once a direction is chosen the gesture is locked to it; only scrolling repeats.
+            if activeGesture.claimedDirection {
+                if case .system(let system)? = activeGesture.directionAction, system.isContinuousScroll {
+                    ActionRunner.run(.system(system))
+                }
                 return nil
             }
             let dx = event.location.x - activeGesture.start.x
             let dy = event.location.y - activeGesture.start.y
             guard hypot(dx, dy) >= activeGesture.mapping.dragThresholdPx else { return nil }
-            let action: MouseButtonAction
+            let direction: GestureDirection
             if abs(dx) >= abs(dy) {
-                action = dx < 0 ? activeGesture.mapping.leftAction : activeGesture.mapping.rightAction
+                direction = dx < 0 ? .left : .right
             } else {
-                action = dy < 0 ? activeGesture.mapping.downAction : activeGesture.mapping.upAction
+                direction = dy < 0 ? .down : .up
             }
-            executeAction(action)
+            let action = activeGesture.mapping.resolvedAction(direction)
+            if let action { ActionRunner.run(action) }
             activeGesture.claimedDirection = true
             activeGesture.directionAction = action
             self.activeGesture = activeGesture
@@ -87,10 +91,9 @@ final class ButtonMapper {
             self.activeGesture = nil
             guard !activeGesture.claimedDirection else { return nil }
             let held = Date().timeIntervalSince(activeGesture.downAt) >= 0.35
-            let action = held && activeGesture.mapping.holdAction != .none
-                ? activeGesture.mapping.holdAction
-                : activeGesture.mapping.clickAction
-            executeAction(action)
+            let holdAction = activeGesture.mapping.resolvedAction(.hold)
+            let action = held && holdAction != nil ? holdAction : activeGesture.mapping.resolvedAction(.click)
+            if let action { ActionRunner.run(action) }
             return nil
 
         default:
@@ -110,8 +113,9 @@ final class ButtonMapper {
 
         if isDown, let mapping = keyboardMappings[combo] {
             // Ignore autorepeat so a held trigger doesn't re-fire the action.
-            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-                executeAction(mapping.clickAction)
+            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
+               let action = mapping.resolvedAction(.click) {
+                ActionRunner.run(action)
             }
             suppressedKeyUps.insert(combo.keyCode)
             return nil
@@ -122,88 +126,5 @@ final class ButtonMapper {
         }
 
         return event
-    }
-
-    private func executeAction(_ action: MouseButtonAction) {
-        switch action {
-        case .none:
-            break
-        case .back:
-            injectKeyCombo(keyCode: 33, flags: .maskCommand)   // Cmd + [
-        case .forward:
-            injectKeyCombo(keyCode: 30, flags: .maskCommand)   // Cmd + ]
-        case .missionControl:
-            injectKeyCombo(keyCode: 160, flags: [])             // F3 / Mission Control key
-        case .appExpose:
-            injectKeyCombo(keyCode: 160, flags: .maskAlternate) // Option+F3
-        case .launchpad:
-            injectKeyCombo(keyCode: 131, flags: [])             // Launchpad key
-        case .showDesktop:
-            injectKeyCombo(keyCode: 103, flags: .maskCommand)   // Cmd+F3
-        case .nextTab:
-            injectKeyCombo(keyCode: 30, flags: [.maskCommand, .maskShift])  // Cmd+Shift+]
-        case .prevTab:
-            injectKeyCombo(keyCode: 33, flags: [.maskCommand, .maskShift])  // Cmd+Shift+[
-        case .middleClick:
-            injectMiddleClick(isDown: true)
-            injectMiddleClick(isDown: false)
-        case .copy:
-            injectKeyCombo(keyCode: 8, flags: .maskCommand)    // Cmd+C
-        case .paste:
-            injectKeyCombo(keyCode: 9, flags: .maskCommand)    // Cmd+V
-        case .previousSpace:
-            injectKeyCombo(keyCode: 123, flags: .maskControl) // Ctrl+Left
-        case .nextSpace:
-            injectKeyCombo(keyCode: 124, flags: .maskControl) // Ctrl+Right
-        case .scrollUp:
-            injectScroll(vertical: 20, horizontal: 0)
-        case .scrollDown:
-            injectScroll(vertical: -20, horizontal: 0)
-        case .scrollLeft:
-            injectScroll(vertical: 0, horizontal: 20)
-        case .scrollRight:
-            injectScroll(vertical: 0, horizontal: -20)
-        }
-    }
-
-    private func injectScroll(vertical: Int32, horizontal: Int32) {
-        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                                  wheel1: vertical, wheel2: horizontal, wheel3: 0) else { return }
-        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-        event.setIntegerValueField(EventBus.syntheticMarkerField, value: 1)
-        event.post(tap: .cghidEventTap)
-    }
-
-    private func injectKeyCombo(keyCode: CGKeyCode, flags: CGEventFlags) {
-        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true),
-              let up   = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) else { return }
-        down.flags = flags
-        up.flags = flags
-        down.setIntegerValueField(EventBus.syntheticMarkerField, value: 1)
-        up.setIntegerValueField(EventBus.syntheticMarkerField, value: 1)
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
-    }
-
-    private func injectMiddleClick(isDown: Bool) {
-        guard let event = CGEvent(
-            mouseEventSource: nil,
-            mouseType: isDown ? .otherMouseDown : .otherMouseUp,
-            // CGEvent locations use global top-left coordinates. NSEvent.mouseLocation is bottom-left,
-            // which put the click (and the pointer) at a mirrored height on the screen.
-            mouseCursorPosition: CGEvent(source: nil)?.location ?? .zero,
-            mouseButton: .center
-        ) else { return }
-        event.setIntegerValueField(EventBus.syntheticMarkerField, value: 1)
-        event.post(tap: .cghidEventTap)
-    }
-}
-
-private extension MouseButtonAction {
-    var isContinuousScroll: Bool {
-        switch self {
-        case .scrollUp, .scrollDown, .scrollLeft, .scrollRight: return true
-        default: return false
-        }
     }
 }

@@ -11,3 +11,8 @@ xcuserdata/
 
 # Release packaging
 *.dmg
+_to_delete/
+
+# Local build and crash output
+*.log
+*.ips

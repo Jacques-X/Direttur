@@ -264,7 +264,10 @@ final class ComplexModificationEngine {
                 inject(backspace, [], true, proxy)
                 inject(backspace, [], false, proxy)
             }
-            if let output = rule.tap {
+            if let action = rule.action {
+                // Any action: a window move, the strip overview, Grab Text…
+                ActionRunner.run(action)
+            } else if let output = rule.tap {
                 inject(output.keyCode, output.cgFlags, true, proxy)
                 inject(output.keyCode, output.cgFlags, false, proxy)
             }

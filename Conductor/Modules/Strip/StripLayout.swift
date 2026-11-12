@@ -134,8 +134,12 @@ enum StripLayout {
     /// a single pixel left on screen. macOS never lets a window go fully off-screen; asked to put
     /// one entirely off-screen it pulls it back until a corner shows (the window corners that used
     /// to peek out at the bottom). The corner is chosen so the window does not reach onto another
-    /// display. AX space; `area` is the display's visible frame.
-    static func parkingOrigin(in area: CGRect, windowSize size: CGSize, otherDisplays: [CGRect]) -> CGPoint {
+    /// display. AX space; `area` is the display's visible frame. If both corners would still cover
+    /// part of another display (displays stacked above/below each other), the window goes below every
+    /// display at `fallbackY` instead: macOS lets a corner peek out there, which beats covering a
+    /// neighbouring display with a whole window.
+    static func parkingOrigin(in area: CGRect, windowSize size: CGSize, otherDisplays: [CGRect],
+                              fallbackY: CGFloat? = nil) -> CGPoint {
         let candidates = [
             CGPoint(x: area.maxX - 1, y: area.maxY - 1),                  // bottom-right
             CGPoint(x: area.minX - size.width + 1, y: area.maxY - 1),     // bottom-left
@@ -147,7 +151,11 @@ enum StripLayout {
                 return total + (i.isNull ? 0 : i.width * i.height)
             }
         }
-        return candidates.min { overlap($0) < overlap($1) } ?? candidates[0]
+        let best = candidates.min { overlap($0) < overlap($1) } ?? candidates[0]
+        if overlap(best) > 0, let fallbackY {
+            return CGPoint(x: area.minX, y: fallbackY)
+        }
+        return best
     }
 
     // MARK: Visibility
@@ -155,6 +163,18 @@ enum StripLayout {
     /// True when any part of the frame is on the viewport horizontally.
     static func isVisible(_ frame: CGRect, in viewport: CGRect) -> Bool {
         frame.maxX > viewport.minX + 1 && frame.minX < viewport.maxX - 1
+    }
+
+    /// True when more of the frame would land on other displays than on its own. Such a window is
+    /// parked instead: macOS (with "Displays have separate Spaces") shows a window only on the
+    /// display holding most of it, so it would jump to the neighbouring screen and cover it.
+    static func isMostlyOnOtherDisplays(_ frame: CGRect, viewport: CGRect, otherDisplays: [CGRect]) -> Bool {
+        func area(_ rect: CGRect) -> CGFloat {
+            let i = frame.intersection(rect)
+            return i.isNull ? 0 : i.width * i.height
+        }
+        let elsewhere = otherDisplays.reduce(0) { $0 + area($1) }
+        return elsewhere > 0 && elsewhere > area(viewport)
     }
 
     // MARK: Width presets

@@ -88,6 +88,9 @@ private final class FakeEnvironment: StripEnvironment {
         let frame = displays.first { $0.id == displayID }?.frame ?? Self.viewport
         return CGPoint(x: frame.maxX - 1, y: frame.maxY - 1)
     }
+    func otherDisplayFrames(excluding displayID: String) -> [CGRect] {
+        displays.filter { $0.id != displayID }.map { $0.frame }
+    }
     /// True when the window sits in the parking corner (only its top-left pixel on screen).
     func isParked(_ window: FakeWindow) -> Bool {
         guard let frame = window.frame else { return false }
@@ -139,6 +142,7 @@ final class StripControllerTests: XCTestCase {
             animationDuration: animationDuration,
             restoreTimeout: 60,
             focusRevealDelay: 0)
+        controller.showMessage = { _, _ in }     // no on-screen messages during tests
         controllers.append(controller)
         return controller
     }
@@ -244,6 +248,37 @@ final class StripControllerTests: XCTestCase {
         let g = environment.geometry(for: "main", config: controller.config)!
         let saved = controller.snapshot().displays["main"]!.items.first { $0.key == "a" }!
         XCTAssertEqual(saved.widthFraction, StripLayout.fraction(forWidth: 400, in: g), accuracy: 0.001)
+    }
+
+    func testAWindowMovedWithinItsSpaceStaysWhereItWasPut() {
+        let (a, _, _) = openThree()
+        let controller = makeController()      // a screen per window (the default)
+        controller.start()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+
+        // Drag "a" towards the top-left of its own space.
+        let placed = CGPoint(x: 20, y: 30)
+        a.frame!.origin = placed
+        source.delegate?.watcher(source, windowChanged: "a")
+        controller.userInteractionEnded()
+
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["a", "b", "c"], "Not reordered")
+        XCTAssertEqual(a.frame!.minX, placed.x, accuracy: 1)
+        XCTAssertEqual(a.frame!.minY, placed.y, accuracy: 1)
+        let saved = controller.snapshot().displays["main"]!.items.first { $0.key == "a" }!
+        XCTAssertNotNil(saved.anchorX)
+    }
+
+    func testAnchorsDescribeWhereAWindowSitsInItsSpace() {
+        let slot = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let left = StripController.anchors(of: CGRect(x: 0, y: 0, width: 500, height: 400), in: slot)
+        XCTAssertEqual(left.x, 0)
+        XCTAssertEqual(left.y, 0)
+        let centred = StripController.anchors(of: CGRect(x: 250, y: 200, width: 500, height: 400), in: slot)
+        XCTAssertNil(centred.x)
+        XCTAssertNil(centred.y)
+        let full = StripController.anchors(of: slot, in: slot)
+        XCTAssertNil(full.x, "No room to move")
     }
 
     func testSavedLayoutIsRestoredAndPendingWindowsKeepTheirPlace() {
@@ -628,6 +663,117 @@ final class StripControllerTests: XCTestCase {
         let origin = StripLayout.parkingOrigin(in: main, windowSize: size, otherDisplays: [right])
         XCTAssertEqual(origin, CGPoint(x: -599, y: 799))
         XCTAssertFalse(CGRect(origin: origin, size: size).intersects(right))
+    }
+
+    func testParkingFallsBackBelowEveryDisplayWhenBothCornersCoverAnother() {
+        // A display directly below, as wide as this one: both bottom corners would reach onto it.
+        let top = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let below = CGRect(x: -200, y: 800, width: 1400, height: 900)
+        let origin = StripLayout.parkingOrigin(in: top, windowSize: CGSize(width: 600, height: 500),
+                                               otherDisplays: [below], fallbackY: 1740)
+        XCTAssertEqual(origin, CGPoint(x: 0, y: 1740))
+    }
+
+    func testWindowsMostlyOnTheNeighbouringDisplayCountAsElsewhere() {
+        let main = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let right = CGRect(x: 1000, y: 0, width: 1200, height: 900)
+        // Peeking 100 pt in from the right edge, 500 pt on the next display.
+        XCTAssertTrue(StripLayout.isMostlyOnOtherDisplays(CGRect(x: 900, y: 0, width: 600, height: 800),
+                                                         viewport: main, otherDisplays: [right]))
+        XCTAssertFalse(StripLayout.isMostlyOnOtherDisplays(CGRect(x: 600, y: 0, width: 600, height: 800),
+                                                          viewport: main, otherDisplays: [right]))
+        // Nothing next door: peeking is fine.
+        XCTAssertFalse(StripLayout.isMostlyOnOtherDisplays(CGRect(x: 900, y: 0, width: 600, height: 800),
+                                                          viewport: main, otherDisplays: []))
+    }
+
+    func testStripWindowsDoNotSpillOntoTheNextDisplay() {
+        environment.displays.append((id: "side", frame: CGRect(x: 1000, y: 0, width: 800, height: 600)))
+        let (a, b, c) = openThree()
+        let controller = makeController()
+        controller.start()
+
+        let side = environment.displays[1].frame
+        let main = FakeEnvironment.viewport
+        func area(_ r: CGRect) -> CGFloat { r.isNull ? 0 : r.width * r.height }
+        for window in [a, b, c] {
+            let frame = window.frame!
+            XCTAssertLessThanOrEqual(area(side.intersection(frame)), area(main.intersection(frame)),
+                                     "\(window.key) spills onto the side display")
+        }
+    }
+
+    func testANewDisplayGetsAnEmptyStripRightAway() {
+        _ = openThree()
+        let controller = makeController()
+        controller.start()
+        XCTAssertFalse(controller.hasStrip(onDisplay: "side"))
+
+        environment.displays.append((id: "side", frame: CGRect(x: 1000, y: 0, width: 800, height: 600)))
+        controller.screensChanged(followUp: true)
+
+        XCTAssertTrue(controller.hasStrip(onDisplay: "side"))
+        XCTAssertEqual(controller.windowKeys(onDisplay: "side"), [])
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["a", "b", "c"])
+    }
+
+    func testScrollingOverAnEmptyDisplayLeavesOtherStripsAlone() {
+        environment.displays.append((id: "side", frame: CGRect(x: 1000, y: 0, width: 800, height: 600)))
+        let (a, _, _) = openThree()
+        let controller = makeController()
+        controller.start()
+        let before = a.frame
+
+        controller.scroll(byPixels: -400, at: CGPoint(x: 1400, y: 300))   // over the empty side display
+
+        XCTAssertEqual(a.frame, before)
+    }
+
+    func testPinningSaysSo() {
+        _ = openThree()
+        let controller = makeController()
+        var messages: [String] = []
+        controller.showMessage = { text, _ in messages.append(text) }
+        controller.start()
+
+        controller.perform(.togglePin)
+        controller.perform(.togglePin)
+
+        XCTAssertEqual(messages, ["Window pinned", "Window unpinned"])
+    }
+
+    func testStripShortcutOnASwitchedOffDisplaySaysSo() {
+        environment.displays = [(id: "main", frame: FakeEnvironment.viewport)]
+        _ = openThree()
+        let controller = makeController { $0.disabledDisplays = ["main"] }
+        var messages: [String] = []
+        controller.showMessage = { text, _ in messages.append(text) }
+        controller.start()
+
+        controller.perform(.focusRight)
+
+        XCTAssertEqual(messages, ["The strip is off on this display"])
+    }
+
+    func testRedockingPutsWindowsBackOnTheirDisplay() {
+        let side = (id: "side", frame: CGRect(x: 1000, y: 0, width: 800, height: 600))
+        environment.displays.append(side)
+        _ = openThree()
+        let controller = makeController()
+        controller.start()
+        XCTAssertTrue(controller.handleWindowAction(.moveToNextDisplay, windowKey: "a"))
+        XCTAssertEqual(controller.windowKeys(onDisplay: "side"), ["a"])
+
+        // Undock: "a" joins the main display's strip.
+        environment.displays.removeAll { $0.id == "side" }
+        controller.screensChanged(followUp: true)
+        XCTAssertEqual(Set(controller.windowKeys(onDisplay: "main")), ["a", "b", "c"])
+
+        // Dock again: "a" goes back to the side display.
+        environment.displays.append(side)
+        controller.screensChanged(followUp: true)
+        XCTAssertEqual(controller.windowKeys(onDisplay: "side"), ["a"])
+        XCTAssertEqual(controller.windowKeys(onDisplay: "main"), ["b", "c"])
     }
 
     func testRestoreInsertionIndex() {

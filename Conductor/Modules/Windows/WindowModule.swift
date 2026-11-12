@@ -5,6 +5,14 @@ import CoreGraphics
 /// and moves/resizes the frontmost window using AXUIElement.
 final class WindowModule: EventConsumer {
 
+    /// The running module, for actions triggered elsewhere (mouse gestures, sequences, links).
+    static weak var current: WindowModule?
+
+    /// Runs a window action on the focused window, as its shortcut would. Main thread.
+    func run(_ action: WindowAction) {
+        perform(action: action)
+    }
+
     // `config` and `shortcuts` are written on main (update) and read on the input thread.
     private let lock = NSLock()
     private var config: WindowsConfig
@@ -14,6 +22,11 @@ final class WindowModule: EventConsumer {
     private var drag: DragState?
     private var snapRestoreFrames: [String: CGRect] = [:]
     private var previewWindow: NSWindow?
+    /// Where the snap preview is headed (Cocoa space), or nil while it is hidden or fading out.
+    private var previewTarget: CGRect?
+    /// Main thread only: glides for shortcut moves, and the last half snap (for size cycling).
+    private let glide = WindowGlide()
+    private var lastSnap: SnapCycle.Last?
     /// Input-thread only: timestamp of the last leftMouseDragged dispatched to main.
     private var lastDragDispatch: CFAbsoluteTime = 0
     /// Cap so snapRestoreFrames can't grow without bound across long sessions.
@@ -32,6 +45,7 @@ final class WindowModule: EventConsumer {
         self.config = config
         self.history = WindowHistory(maxDepth: config.undoHistoryDepth)
         buildShortcutMap()
+        QuitOnClose.shared.update(config: config)
     }
 
     func update(config: WindowsConfig) {
@@ -42,6 +56,7 @@ final class WindowModule: EventConsumer {
         }
         history.updateMaxDepth(config.undoHistoryDepth)
         buildShortcutMap()
+        QuitOnClose.shared.update(config: config)
     }
 
     // MARK: - EventConsumer
@@ -119,7 +134,16 @@ final class WindowModule: EventConsumer {
                         self.snapRestoreFrames.removeAll()
                     }
                     self.snapRestoreFrames[drag.windowId] = drag.originalAXFrame
-                    self.mover.setFrame(ScreenHelper.quartzToAX(rect: quartzTarget), on: drag.window)
+                    // Glide from where it was let go into the zone, like a keyboard snap.
+                    let axTarget = ScreenHelper.quartzToAX(rect: quartzTarget)
+                    let bounds = ScreenHelper.quartzToAX(rect: screen.visibleFrame)
+                    let duration = self.config.animate ? Double(self.config.animationDurationMs) / 1000 : 0
+                    if let current = self.mover.getFrame(of: drag.window) {
+                        self.glide.move(drag.window, id: drag.windowId, from: current, to: axTarget,
+                                        within: bounds, duration: duration)
+                    } else {
+                        self.mover.setFrame(axTarget, on: drag.window)
+                    }
                 }
                 self.drag = nil
                 self.hidePreview()
@@ -171,29 +195,87 @@ final class WindowModule: EventConsumer {
             hidePreview()
             return
         }
-        let window = previewWindow ?? {
-            let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
-            window.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.22)
-            window.isOpaque = false
-            window.ignoresMouseEvents = true
-            window.level = .floating
-            window.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+        // A rounded tint, inset a little from the zone, that glides from zone to zone.
+        let target = frame.insetBy(dx: 6, dy: 6)
+        let window = previewWindow ?? makePreviewWindow(frame: target)
+        guard previewTarget != target || !window.isVisible else { return }
+        let appearing = previewTarget == nil || !window.isVisible
+        previewTarget = target
+
+        if appearing {
+            // Grows out of the zone's middle as it fades in.
+            let start = Motion.reduceMotion ? target : target.insetBy(dx: target.width * 0.06, dy: target.height * 0.06)
+            window.setFrame(start, display: false)
+            window.alphaValue = 0
+            window.orderFrontRegardless()
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Motion.reduceMotion ? 0.1 : 0.24
+            context.timingFunction = Motion.easeOutCurve
+            context.allowsImplicitAnimation = true
+            window.animator().setFrame(target, display: true)
+            window.animator().alphaValue = 1
+        }
+    }
+
+    private func makePreviewWindow(frame: CGRect) -> NSWindow {
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.level = .floating
+        window.animationBehavior = .none
+        window.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            // Accent-tinted Liquid Glass, so the windows underneath still show through.
+            let glass = NSGlassEffectView(frame: CGRect(origin: .zero, size: frame.size))
+            glass.autoresizingMask = [.width, .height]
+            glass.cornerRadius = 16
+            glass.tintColor = NSColor.controlAccentColor.withAlphaComponent(0.3)
+            window.contentView = glass
             previewWindow = window
             return window
-        }()
-        window.setFrame(frame, display: true)
-        window.orderFrontRegardless()
+        }
+        #endif
+
+        let tint = NSView(frame: CGRect(origin: .zero, size: frame.size))
+        tint.autoresizingMask = [.width, .height]
+        tint.wantsLayer = true
+        tint.layer?.cornerRadius = 12
+        tint.layer?.cornerCurve = .continuous
+        tint.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.2).cgColor
+        tint.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.55).cgColor
+        tint.layer?.borderWidth = 1.5
+        window.contentView = tint
+        previewWindow = window
+        return window
     }
 
     private func hidePreview() {
-        previewWindow?.orderOut(nil)
+        guard let window = previewWindow, previewTarget != nil else { return }
+        previewTarget = nil
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.14
+            context.timingFunction = Motion.easeInCurve
+            window.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            // Unless it was shown again meanwhile.
+            if self?.previewTarget == nil { window.orderOut(nil) }
+        })
     }
 
     // MARK: - Action dispatch
 
     private func perform(action: WindowAction) {
-        guard let window = mover.focusedWindow() else { return }
+        guard let window = mover.focusedWindow() else {
+            Toast.shared.show("No window to move", symbol: "macwindow")
+            return
+        }
         let windowId = mover.windowIdentifier(of: window)
+        let config = lock.withLock { self.config }
 
         // A window on the strip: the strip applies the shortcut and the window stays on the strip
         // (see StripController.handleWindowAction). Halves, thirds, corners and the like return
@@ -208,33 +290,58 @@ final class WindowModule: EventConsumer {
         // Convert AX frame to Quartz space to find the right screen
         let quartzFrame = ScreenHelper.axToQuartz(rect: axFrame)
         let screen = ScreenHelper.screen(containingAXRect: axFrame)
+        let duration = config.animate ? Double(config.animationDurationMs) / 1000 : 0
 
         switch action {
         case .undo:
             if let previous = history.pop(windowId: windowId) {
                 // previous is stored in AX space
-                mover.setFrame(previous, on: window)
+                let bounds = ScreenHelper.quartzToAX(rect: ScreenHelper.screen(containingAXRect: previous).visibleFrame)
+                glide.move(window, id: windowId, from: axFrame, to: previous, within: bounds, duration: duration)
             }
+            lastSnap = nil
             return
 
         case .moveToNextDisplay:
             let nextScreen = ScreenHelper.nextScreen(after: screen)
             moveToScreen(nextScreen, window: window, windowId: windowId, axFrame: axFrame, currentScreen: screen)
+            lastSnap = nil
             return
 
         case .moveToPrevDisplay:
             let prevScreen = ScreenHelper.prevScreen(before: screen)
             moveToScreen(prevScreen, window: window, windowId: windowId, axFrame: axFrame, currentScreen: screen)
+            lastSnap = nil
             return
 
         default:
             break
         }
 
-        // Calculate target frame in Quartz space
-        guard var quartzTarget = WindowActions.targetFrame(
-            for: action, screen: screen, currentFrame: quartzFrame
-        ) else { return }
+        var targetScreen = screen
+        var quartzTarget: CGRect
+        var snap: SnapCycle.Last?
+
+        if config.cycleHalves, SnapCycle.cycles(action) {
+            // Pressing the same half again steps ½ → ⅔ → ⅓ (and, if switched on, on to the next display).
+            var step = SnapCycle.nextStep(after: lastSnap, action: action, windowId: windowId, currentAXFrame: axFrame)
+            var applied = action
+            if step >= SnapCycle.fractions.count, config.edgeMovesToNextDisplay,
+               let neighbour = Self.neighbour(of: screen, toward: action) {
+                targetScreen = neighbour
+                applied = SnapCycle.opposite(action)
+                step = 0
+            }
+            step %= SnapCycle.fractions.count
+            guard let frame = SnapCycle.frame(for: applied, step: step, visibleFrame: targetScreen.visibleFrame) else { return }
+            quartzTarget = frame
+            snap = SnapCycle.Last(windowId: windowId, action: applied, step: step,
+                                  target: ScreenHelper.quartzToAX(rect: frame), actual: nil)
+        } else {
+            // Calculate target frame in Quartz space
+            guard let frame = WindowActions.targetFrame(for: action, screen: screen, currentFrame: quartzFrame) else { return }
+            quartzTarget = frame
+        }
 
         if action == .center, let bundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
            let size = StripController.centerSizes[bundleId] {
@@ -243,12 +350,32 @@ final class WindowModule: EventConsumer {
 
         // Convert to AX space and apply
         let axTarget = ScreenHelper.quartzToAX(rect: quartzTarget)
+        let bounds = ScreenHelper.quartzToAX(rect: targetScreen.visibleFrame)
         history.push(windowId: windowId, frame: axFrame)
-        mover.setFrame(axTarget, on: window)
-
-        if action == .center {
-            recenterAfterResize(window: window, target: quartzTarget)
+        lastSnap = snap
+        glide.move(window, id: windowId, from: axFrame, to: axTarget, within: bounds, duration: duration) { [weak self] in
+            guard let self else { return }
+            if action == .center {
+                self.recenterAfterResize(window: window, target: quartzTarget)
+            } else if let actual = self.mover.getFrame(of: window),
+                      abs(actual.width - axTarget.width) > 20 || abs(actual.height - axTarget.height) > 20 {
+                Toast.shared.show("This window can't be resized to fit", symbol: "arrow.up.left.and.arrow.down.right")
+            }
+            // Remember where the window really ended up (apps with a minimum size refuse some
+            // sizes), so the next press still counts as a repeat.
+            if var last = self.lastSnap, last.windowId == windowId {
+                last.actual = self.mover.getFrame(of: window)
+                self.lastSnap = last
+            }
         }
+    }
+
+    /// The display next to `screen` in the direction of a half shortcut, if there is one.
+    private static func neighbour(of screen: NSScreen, toward action: WindowAction) -> NSScreen? {
+        let screens = NSScreen.screens
+        guard let index = SnapCycle.neighbourIndex(of: screen.frame, toward: action,
+                                                    among: screens.map(\.frame), yUp: true) else { return nil }
+        return screens[index]
     }
 
     private func recenterAfterResize(window: AXUIElement, target: CGRect) {
