@@ -15,6 +15,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var convertController: ConvertController?
     private var shelfModule: ShelfModule?
 
+    /// Termination signals (`kill`, a shell script stopping the app) end up in a normal quit, so the
+    /// strip's parked windows come back instead of being left for `WindowRescue`.
+    private var signalSources: [DispatchSourceSignal] = []
+
     /// Longest a single Accessibility request may take before it fails (seconds).
     private static let accessibilityTimeout: Float = 0.5
 
@@ -22,6 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard NSClassFromString("XCTestCase") == nil else { return }
         // Never show in the Dock
         NSApp.setActivationPolicy(.accessory)
+
+        installTerminationHandlers()
 
         // Bound every Accessibility call. Without this a hung app can block Conductor's main
         // thread for the system default of about six seconds per call.
@@ -74,12 +80,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for url in urls { LinkRouter.handle(url) }
     }
 
+    private func installTerminationHandlers() {
+        for number in [SIGTERM, SIGHUP, SIGINT] {
+            signal(number, SIG_IGN)       // handled by the dispatch source below instead
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler { NSApp.terminate(nil) }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         // Brings any windows parked off-screen by the strip back before quitting.
         stripController?.stop()
         shelfController?.stop()
         convertController?.stop()
         EventBus.shared.stop()
+        CapsLockMapping.clear()   // Caps Lock goes back to being Caps Lock
     }
 
     // MARK: - Pipeline

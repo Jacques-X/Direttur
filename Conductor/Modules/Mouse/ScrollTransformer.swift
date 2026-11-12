@@ -14,6 +14,8 @@ final class ScrollTransformer {
         case changed = 2
         case ended = 4
     }
+    /// One event source for every posted frame, instead of a new one each time.
+    private static let eventSource = CGEventSource(stateID: .hidSystemState)
     private static let scrollPhaseField = CGEventField(rawValue: 99)!     // kCGScrollWheelEventScrollPhase
     private static let momentumPhaseField = CGEventField(rawValue: 123)!  // kCGScrollWheelEventMomentumPhase
 
@@ -63,13 +65,19 @@ final class ScrollTransformer {
     /// or the original event if smooth scrolling is disabled or the event is from a trackpad.
     func handle(event: CGEvent) -> CGEvent? {
         let (config, direction) = lock.withLock { (self.config, self.directionConfig) }
-        guard config.enabled else { return event }
-        guard !DeviceClassifier.isTrackpad(event) else { return event }
+        let fromMouse = DeviceClassifier.isMouse(event)
+        guard config.enabled, !DeviceClassifier.isTrackpad(event) else {
+            // No smoothing (it is off, or a Magic Mouse / trackpad sends the event): the direction
+            // setting still applies to a mouse, by reversing the event itself.
+            if fromMouse { Self.reverseIfNeeded(event, direction: direction) }
+            return event
+        }
 
         // Modified scrolls (ctrl+scroll = accessibility zoom, cmd/shift+scroll app
         // behaviors) must keep their modifiers. Our synthetic events would drop them,
-        // so bypass smoothing entirely and let the original event through untouched.
+        // so bypass smoothing and let the original event through (reversed, if asked).
         if !event.flags.intersection(.standardModifiers).isEmpty {
+            Self.reverseIfNeeded(event, direction: direction)
             return event
         }
 
@@ -157,9 +165,8 @@ final class ScrollTransformer {
     /// Emit a continuous (trackpad-style) scroll event with a gesture phase, so apps treat the
     /// smooth scroll like one trackpad gesture with a clear beginning and end.
     private static func post(wheel1: Int32, wheel2: Int32, phase: Phase) {
-        let source = CGEventSource(stateID: .hidSystemState)
         guard let scrollEvent = CGEvent(
-            scrollWheelEvent2Source: source,
+            scrollWheelEvent2Source: eventSource,
             units: .pixel,
             wheelCount: 2,
             wheel1: wheel1,
@@ -199,15 +206,50 @@ final class ScrollTransformer {
         return (systemNaturalScrolling() == wantNatural) ? 1.0 : -1.0
     }
 
+    /// Flips the vertical direction of an event in place when the settings ask for the opposite of
+    /// the system's "natural scrolling". Used for events that are passed on as they are.
+    private static func reverseIfNeeded(_ event: CGEvent, direction: ScrollDirectionConfig) {
+        guard directionMultiplier(for: direction) < 0 else { return }
+        event.setIntegerValueField(.scrollWheelEventDeltaAxis1,
+                                   value: -event.getIntegerValueField(.scrollWheelEventDeltaAxis1))
+        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1,
+                                   value: -event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))
+        event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1,
+                                  value: -event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1))
+    }
+
     /// Reads "natural scrolling" from NSGlobalDomain. UserDefaults.standard only sees
     /// the app's own domain, so it must NOT be used for this key.
     private static func systemNaturalScrolling() -> Bool {
+        // Read at most twice a second: this runs for every scroll event.
+        let now = CACurrentMediaTime()
+        if let cached = naturalCache.withLock({ $0 }), now - cached.at < 0.5 { return cached.value }
+        CFPreferencesAppSynchronize(kCFPreferencesAnyApplication)
         let value = CFPreferencesCopyValue(
             "com.apple.swipescrolldirection" as CFString,
             kCFPreferencesAnyApplication,
             kCFPreferencesCurrentUser,
             kCFPreferencesAnyHost
         )
-        return (value as? Bool) ?? true  // macOS default is natural = on
+        let natural = (value as? Bool) ?? true  // macOS default is natural = on
+        naturalCache.withLock { $0 = (natural, now) }
+        return natural
+    }
+
+    /// The last value read from the system and when (see `systemNaturalScrolling`).
+    private static let naturalCache = LockedBox<(value: Bool, at: CFTimeInterval)?>(nil)
+}
+
+/// A value shared between threads, read and changed under a lock.
+final class LockedBox<T> {
+    private let lock = NSLock()
+    private var value: T
+
+    init(_ value: T) { self.value = value }
+
+    func withLock<R>(_ body: (inout T) -> R) -> R {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&value)
     }
 }

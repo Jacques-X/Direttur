@@ -199,4 +199,16 @@ final class WindowActionsTests: XCTestCase {
         XCTAssertEqual(taller.height, visible.height)
         XCTAssertEqual(taller.minX, current.minX)
     }
+
+    func testOnlyStepwiseShortcutsRepeatWhenHeld() {
+        XCTAssertTrue(WindowAction.makeLarger.repeatsWhenHeld)
+        XCTAssertTrue(WindowAction.moveLeft.repeatsWhenHeld)
+        for action in [WindowAction.maximize, .leftHalf, .center, .undo, .moveToNextDisplay, .almostMaximize] {
+            XCTAssertFalse(action.repeatsWhenHeld, action.rawValue)
+        }
+        XCTAssertTrue(StripAction.focusRight.repeatsWhenHeld)
+        for action in [StripAction.togglePin, .toggleOverview, .toggleFloating, .cycleWidth, .recallPinned] {
+            XCTAssertFalse(action.repeatsWhenHeld, action.rawValue)
+        }
+    }
 }

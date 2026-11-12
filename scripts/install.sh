@@ -22,7 +22,27 @@ xcodebuild \
   build
 
 codesign --verify --deep --strict "$BUILT_APP"
-pkill -x Conductor 2>/dev/null || true
+
+# Quit the running app normally so the strip puts parked windows back (a hard kill skips that).
+if pgrep -x Conductor >/dev/null 2>&1; then
+  osascript -e 'tell application "Conductor" to quit' >/dev/null 2>&1 || pkill -TERM -x Conductor || true
+  for _ in {1..50}; do
+    pgrep -x Conductor >/dev/null 2>&1 || break
+    sleep 0.2
+  done
+  if pgrep -x Conductor >/dev/null 2>&1; then
+    echo "Conductor did not quit; sending it a termination signal." >&2
+    pkill -TERM -x Conductor || true
+    for _ in {1..25}; do
+      pgrep -x Conductor >/dev/null 2>&1 || break
+      sleep 0.2
+    done
+  fi
+  if pgrep -x Conductor >/dev/null 2>&1; then
+    echo "Conductor is still running; quit it by hand and run this script again." >&2
+    exit 1
+  fi
+fi
 rm -rf "$INSTALLED_APP"
 ditto "$BUILT_APP" "$INSTALLED_APP"
 

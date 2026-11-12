@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import QuartzCore
 
 /// Maps extra mouse buttons (button 3+) to system actions.
 final class ButtonMapper {
@@ -15,11 +16,28 @@ final class ButtonMapper {
     private var activeGesture: ActiveGesture?
 
     private struct ActiveGesture {
+        let id: Int
         let mapping: MouseGestureMapping
         let start: CGPoint
         let downAt: Date
         var claimedDirection = false
         var directionAction: BindingAction?
+        /// The hold action already ran (the button was held long enough); the release does nothing more.
+        var holdFired = false
+        /// When a continuous scroll action last ran, so scrolling keeps the same pace on any mouse.
+        var lastScrollAt: CFTimeInterval = 0
+    }
+
+    /// How long a button must be held for its hold action.
+    static let holdThreshold: TimeInterval = 0.35
+    /// A drag scroll steps at most this often, whatever the mouse's polling rate (125 Hz or 1000 Hz).
+    static let scrollInterval: CFTimeInterval = 1.0 / 60
+    /// Input-thread only: the gestures started so far, so a hold timer can tell if it is stale.
+    private var gestureCount = 0
+    private let scheduler: InputScheduling
+
+    init(scheduler: InputScheduling = InputThread.shared) {
+        self.scheduler = scheduler
     }
 
     func update(mappings: [MouseGestureMapping], legacyMappings: [ButtonMapping] = []) {
@@ -58,15 +76,28 @@ final class ButtonMapper {
         case .otherMouseDown:
             let button = Int(event.getIntegerValueField(.mouseEventButtonNumber))
             guard let mapping = lock.withLock({ mappings[button] }) else { return event }
-            activeGesture = ActiveGesture(mapping: mapping, start: event.location, downAt: Date())
+            gestureCount += 1
+            let id = gestureCount
+            activeGesture = ActiveGesture(id: id, mapping: mapping, start: event.location, downAt: Date())
+            // The hold action runs when the time is up, not only when the button comes up.
+            if mapping.resolvedAction(.hold) != nil {
+                scheduler.schedule(after: Self.holdThreshold) { [weak self] in self?.holdTimeUp(gestureID: id) }
+            }
             return nil
 
         case .otherMouseDragged:
             guard var activeGesture else { return event }
-            // Once a direction is chosen the gesture is locked to it; only scrolling repeats.
+            if activeGesture.holdFired { return nil }
+            // Once a direction is chosen the gesture is locked to it; only scrolling repeats,
+            // paced by time so a fast-polling mouse does not scroll faster.
             if activeGesture.claimedDirection {
                 if case .system(let system)? = activeGesture.directionAction, system.isContinuousScroll {
-                    ActionRunner.run(.system(system))
+                    let now = CACurrentMediaTime()
+                    if now - activeGesture.lastScrollAt >= Self.scrollInterval {
+                        activeGesture.lastScrollAt = now
+                        self.activeGesture = activeGesture
+                        ActionRunner.run(.system(system))
+                    }
                 }
                 return nil
             }
@@ -83,17 +114,16 @@ final class ButtonMapper {
             if let action { ActionRunner.run(action) }
             activeGesture.claimedDirection = true
             activeGesture.directionAction = action
+            activeGesture.lastScrollAt = CACurrentMediaTime()
             self.activeGesture = activeGesture
             return nil
 
         case .otherMouseUp:
             guard let activeGesture else { return event }
             self.activeGesture = nil
-            guard !activeGesture.claimedDirection else { return nil }
-            let held = Date().timeIntervalSince(activeGesture.downAt) >= 0.35
-            let holdAction = activeGesture.mapping.resolvedAction(.hold)
-            let action = held && holdAction != nil ? holdAction : activeGesture.mapping.resolvedAction(.click)
-            if let action { ActionRunner.run(action) }
+            // A direction was chosen or the hold action already ran: nothing more to do on release.
+            guard !activeGesture.claimedDirection, !activeGesture.holdFired else { return nil }
+            if let action = activeGesture.mapping.resolvedAction(.click) { ActionRunner.run(action) }
             return nil
 
         default:
@@ -102,6 +132,16 @@ final class ButtonMapper {
     }
 
     // MARK: - Actions
+
+    /// Runs on the input thread when a button has been held for `holdThreshold`.
+    private func holdTimeUp(gestureID: Int) {
+        guard var gesture = activeGesture, gesture.id == gestureID,
+              !gesture.claimedDirection, !gesture.holdFired,
+              let action = gesture.mapping.resolvedAction(.hold) else { return }
+        gesture.holdFired = true
+        activeGesture = gesture
+        ActionRunner.run(action)
+    }
 
     private func handleKeyboardTrigger(event: CGEvent, isDown: Bool) -> CGEvent? {
         let keyboardMappings = lock.withLock { self.keyboardMappings }

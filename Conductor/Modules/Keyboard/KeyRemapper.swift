@@ -74,3 +74,93 @@ final class KeyRemapper {
         return event
     }
 }
+
+// MARK: - Caps Lock
+
+/// Caps Lock never sends a key press: the system only reports a change of its modifier state, so a
+/// remap or tap-hold rule on it does nothing. Conductor therefore maps Caps Lock to F18 at the HID
+/// level (`hidutil`, the same thing System Settings does for "Modifier Keys") while a rule needs it,
+/// and the rules are written against F18 instead. F18 sends real key-down and key-up events.
+///
+/// The HID mapping lasts until it is removed (when no rule needs it, and on quit) or the Mac restarts.
+enum CapsLockMapping {
+
+    static let capsLockUsage: UInt64 = 0x7_0000_0039
+    static let proxyUsage: UInt64 = 0x7_0000_006D       // F18
+    static let proxyKeyName = "f18"
+
+    static func isCapsLock(_ spec: KeySpec) -> Bool {
+        spec.key == "caps_lock" && spec.modifiers.isEmpty
+    }
+
+    /// The key a rule listens for: F18 in place of a bare Caps Lock.
+    static func proxied(_ spec: KeySpec) -> KeySpec {
+        isCapsLock(spec) ? KeySpec(key: proxyKeyName, modifiers: []) : spec
+    }
+
+    /// True when an enabled remap or tap-hold rule starts from Caps Lock.
+    static func needed(in profile: KeyboardProfile) -> Bool {
+        profile.simpleRemaps.contains { $0.enabled && isCapsLock($0.from) }
+            || profile.appSpecific.contains { $0.simpleRemaps.contains { $0.enabled && isCapsLock($0.from) } }
+            || profile.complexModifications.contains { $0.enabled && $0.type == .tapHold && isCapsLock($0.from) }
+    }
+
+    /// The remaps and rules with Caps Lock replaced by F18, for the engines to match against.
+    static func proxied(_ remaps: [SimpleRemap]) -> [SimpleRemap] {
+        remaps.map { var copy = $0; copy.from = proxied(copy.from); return copy }
+    }
+
+    static func proxied(_ rules: [ComplexModification]) -> [ComplexModification] {
+        rules.map { rule in
+            guard rule.type == .tapHold else { return rule }
+            var copy = rule
+            copy.from = proxied(copy.from)
+            return copy
+        }
+    }
+
+    // MARK: hidutil
+
+    private static let queue = DispatchQueue(label: "com.conductor.caps-lock-mapping")
+    private static let mappingJSON =
+        "{\"UserKeyMapping\":[{\"HIDKeyboardModifierMappingSrc\":\(capsLockUsage),\"HIDKeyboardModifierMappingDst\":\(proxyUsage)}]}"
+    private static let clearJSON = "{\"UserKeyMapping\":[]}"
+
+    /// Switches the mapping on or off to match what the rules need. Safe to call often; it only
+    /// runs `hidutil` when something has to change, and never touches a mapping set by something else.
+    static func setActive(_ active: Bool) {
+        queue.async { update(active) }
+    }
+
+    /// Removes the mapping if Conductor set it, and waits. For quitting.
+    static func clear() {
+        queue.sync { update(false) }
+    }
+
+    private static func update(_ active: Bool) {
+        guard let current = hidutil(["property", "--get", "UserKeyMapping"]) else { return }
+        let ours = current.contains(String(capsLockUsage)) && current.contains(String(proxyUsage))
+        let foreign = current.contains("HIDKeyboardModifierMappingSrc") && !ours
+        if foreign {
+            Log.input.notice("Another key mapping is set on this Mac; Caps Lock rules are left as they are.")
+            return
+        }
+        if active == ours { return }
+        _ = hidutil(["property", "--set", active ? mappingJSON : clearJSON])
+        Log.input.info("Caps Lock \(active ? "is now" : "is no longer", privacy: .public) mapped to F18.")
+    }
+
+    @discardableResult
+    private static func hidutil(_ arguments: [String]) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = Pipe()
+        do { try process.run() } catch { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(data: data, encoding: .utf8)
+    }
+}

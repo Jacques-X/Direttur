@@ -68,15 +68,23 @@ final class KeyboardModule: EventConsumer {
     // MARK: - Private
 
     private func applyConfig() {
-        guard let profile = lock.withLock({ config.currentProfile }) else { return }
+        guard let (profile, enabled) = lock.withLock({ config.currentProfile.map { ($0, config.enabled) } }) else {
+            CapsLockMapping.setActive(false)
+            return
+        }
 
-        remapper.update(remaps: profile.simpleRemaps)
-        complexEngine.update(rules: profile.complexModifications)
+        // Rules on Caps Lock work through the F18 key it is mapped to (see `CapsLockMapping`).
+        let capsLock = enabled && CapsLockMapping.needed(in: profile)
+        CapsLockMapping.setActive(capsLock)
+        func prepared(_ remaps: [SimpleRemap]) -> [SimpleRemap] { capsLock ? CapsLockMapping.proxied(remaps) : remaps }
+
+        remapper.update(remaps: prepared(profile.simpleRemaps))
+        complexEngine.update(rules: capsLock ? CapsLockMapping.proxied(profile.complexModifications) : profile.complexModifications)
 
         var newRemappers: [String: KeyRemapper] = [:]
         for rules in profile.appSpecific {
             let r = KeyRemapper()
-            r.update(remaps: rules.simpleRemaps)
+            r.update(remaps: prepared(rules.simpleRemaps))
             newRemappers[rules.id] = r
         }
         lock.withLock { appSpecificRemappers = newRemappers }

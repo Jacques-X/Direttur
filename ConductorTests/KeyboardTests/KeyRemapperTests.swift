@@ -140,4 +140,39 @@ final class KeyRemapperTests: XCTestCase {
         XCTAssertFalse(KeyboardCleaningMode.shared.shouldSuppress(type: .keyDown, event: event))
         XCTAssertFalse(KeyboardCleaningMode.shared.shouldSuppress(type: .keyDown, event: event))
     }
+
+    // MARK: - Caps Lock
+
+    func testCapsLockRulesAreRewrittenToTheF18Key() {
+        let caps = KeySpec(key: "caps_lock", modifiers: [])
+        let escape = KeySpec(key: "escape", modifiers: [])
+        let remaps = CapsLockMapping.proxied([SimpleRemap(from: caps, to: escape),
+                                              SimpleRemap(from: KeySpec(key: "a", modifiers: []), to: escape)])
+        XCTAssertEqual(remaps.map(\.from.key), ["f18", "a"])
+
+        let rule = ComplexModification(id: "caps_tap", description: "", type: .tapHold, from: caps,
+                                       tap: escape, hold: KeySpec(key: "left_ctrl", modifiers: []))
+        XCTAssertEqual(CapsLockMapping.proxied([rule]).first?.from.key, "f18")
+    }
+
+    func testCapsLockWithAModifierIsLeftAlone() {
+        let spec = KeySpec(key: "caps_lock", modifiers: ["shift"])
+        XCTAssertFalse(CapsLockMapping.isCapsLock(spec))
+        XCTAssertEqual(CapsLockMapping.proxied(spec), spec)
+    }
+
+    func testTheCapsLockMappingIsOnlyNeededByEnabledRules() {
+        var profile = KeyboardProfile()
+        XCTAssertFalse(CapsLockMapping.needed(in: profile))
+        var remap = SimpleRemap(from: KeySpec(key: "caps_lock", modifiers: []), to: KeySpec(key: "escape", modifiers: []))
+        profile.simpleRemaps = [remap]
+        XCTAssertTrue(CapsLockMapping.needed(in: profile))
+        remap.enabled = false
+        profile.simpleRemaps = [remap]
+        XCTAssertFalse(CapsLockMapping.needed(in: profile))
+    }
+
+    func testTheF18KeyHasTheCodeTheRemapperMatches() {
+        XCTAssertEqual(KeyCodes.code(for: CapsLockMapping.proxyKeyName), 79)
+    }
 }
