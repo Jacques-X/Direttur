@@ -72,4 +72,28 @@ final class LinkCommandTests: XCTestCase {
         }
         XCTAssertNil(LinkCommand.link(for: .keystroke(KeySpec(key: "a", modifiers: []))))
     }
+
+    func testLinksThatChangeSettingsOrSendInputNeedPermission() throws {
+        for link in ["conductor://module/keyboard/off", "conductor://module/input/toggle", "conductor://pause",
+                     "conductor://resume", "conductor://toggle-pause"] {
+            XCTAssertEqual(try parse(link).safety, .changesSettings, link)
+        }
+        for link in ["conductor://system/paste", "conductor://system/copy", "conductor://system/middle-click",
+                     "conductor://system/back"] {
+            XCTAssertEqual(try parse(link).safety, .sendsInput, link)
+        }
+        for link in ["conductor://system/mission-control", "conductor://system/next-space",
+                     "conductor://strip/overview", "conductor://settings", "conductor://shelf/toggle"] {
+            XCTAssertEqual(try parse(link).safety, .harmless, link)
+        }
+    }
+
+    func testTheLogKeepsTheRouteButNotTheValues() throws {
+        let url = try XCTUnwrap(URL(string: "conductor://shelf/add?text=my%20secret%20note"))
+        let logged = LinkCommand.loggableRoute(of: url)
+        XCTAssertEqual(logged, "conductor://shelf/add?…")
+        XCTAssertFalse(logged.contains("secret"))
+        XCTAssertEqual(LinkCommand.loggableRoute(of: try XCTUnwrap(URL(string: "conductor://window/left-half"))),
+                       "conductor://window/left-half")
+    }
 }

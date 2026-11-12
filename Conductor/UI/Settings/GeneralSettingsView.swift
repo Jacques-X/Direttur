@@ -195,7 +195,12 @@ struct GeneralSettingsView: View {
                 set: { prefs.config.general.linksMayUseFiles = $0; prefs.persist() }
             ))
             .disabled(!prefs.config.general.linksEnabled)
-            Hint("Other apps and scripts can run Conductor's actions with links, such as conductor://window/left-half, conductor://strip/overview or conductor://grab-text (from Terminal: open \"conductor://pause\"). Use Copy Link on any row in Input › Shortcuts. Links that use files ask first unless the second switch is on. No link can run commands.")
+            Toggle("Let links switch modules, pause Conductor and press keys without asking", isOn: Binding(
+                get: { prefs.config.general.linksMayChangeSettings },
+                set: { prefs.config.general.linksMayChangeSettings = $0; prefs.persist() }
+            ))
+            .disabled(!prefs.config.general.linksEnabled)
+            Hint("Other apps and scripts can run Conductor's actions with links, such as conductor://window/left-half, conductor://strip/overview or conductor://grab-text (from Terminal: open \"conductor://pause\"). Use Copy Link on any row in Input › Shortcuts. Links that use files, switch modules, pause Conductor or press keys in the front app ask first, because any web page can open a link; the other two switches allow them for good. Only the route of a link is logged. No link can run commands.")
         }
     }
 

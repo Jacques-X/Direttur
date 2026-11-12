@@ -72,6 +72,8 @@ struct GeneralConfig: Codable {
     var linksEnabled: Bool = true
     /// Let links add, convert or merge files without asking each time.
     var linksMayUseFiles: Bool = false
+    /// Let links switch modules on or off, pause Conductor and send keys or clicks without asking each time.
+    var linksMayChangeSettings: Bool = false
 
     /// DaVinci Resolve (Studio and the free version): its timeline uses Option-scroll and ⌘[ / ⌘].
     static let defaultAutoPauseBundleIds = ["com.blackmagic-design.DaVinciResolve",
@@ -92,6 +94,7 @@ struct GeneralConfig: Codable {
         case autoPauseBundleIds = "auto_pause_bundle_ids"
         case linksEnabled = "links_enabled"
         case linksMayUseFiles = "links_may_use_files"
+        case linksMayChangeSettings = "links_may_change_settings"
     }
 
     init() {}
@@ -112,6 +115,7 @@ struct GeneralConfig: Codable {
             ?? Self.defaultAutoPauseBundleIds
         linksEnabled = try c.decodeIfPresent(Bool.self, forKey: .linksEnabled) ?? true
         linksMayUseFiles = try c.decodeIfPresent(Bool.self, forKey: .linksMayUseFiles) ?? false
+        linksMayChangeSettings = try c.decodeIfPresent(Bool.self, forKey: .linksMayChangeSettings) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -123,6 +127,7 @@ struct GeneralConfig: Codable {
         try c.encode(autoPauseBundleIds, forKey: .autoPauseBundleIds)
         try c.encode(linksEnabled, forKey: .linksEnabled)
         try c.encode(linksMayUseFiles, forKey: .linksMayUseFiles)
+        try c.encode(linksMayChangeSettings, forKey: .linksMayChangeSettings)
     }
 }
 

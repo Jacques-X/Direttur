@@ -37,6 +37,11 @@ enum LinkCommand: Equatable {
         case harmless
         /// Reads or writes files: asks first unless allowed in General settings.
         case touchesFiles
+        /// Switches modules on or off, or pauses Conductor: asks first unless allowed in General settings.
+        case changesSettings
+        /// Presses keys or clicks in the app in front (copy, paste, middle click, back, tabs): asks first
+        /// unless allowed in General settings.
+        case sendsInput
     }
 
     enum ParseError: Error, Equatable {
@@ -48,8 +53,22 @@ enum LinkCommand: Equatable {
     var safety: Safety {
         switch self {
         case .shelfAddFiles, .convert, .merge: return .touchesFiles
+        case .pause, .resume, .module, .action(.pause): return .changesSettings
+        case .action(.system(let system)):
+            switch system {
+            case .copy, .paste, .middleClick, .back, .forward, .nextTab, .prevTab: return .sendsInput
+            default: return .harmless
+            }
         default: return .harmless
         }
+    }
+
+    /// The link as it should appear in the log: the route only. Values after "?" (text for the shelf,
+    /// file paths) can be private and are left out.
+    static func loggableRoute(of url: URL) -> String {
+        var route = (url.scheme ?? "") + "://" + (url.host ?? "") + url.path
+        if url.query != nil { route += "?…" }
+        return route
     }
 
     // MARK: - Parsing

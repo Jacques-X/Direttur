@@ -3,18 +3,20 @@ import AppKit
 /// Runs `conductor://` links: from a Terminal (`open "conductor://window/left-half"`), Raycast or Alfred,
 /// a Stream Deck, the Shortcuts app's Open URL, or a link in a note.
 ///
-/// Links that only move windows or show things run straight away. Links that read or write files ask
-/// first, unless that is allowed in General settings. No link can run a shell command.
+/// Links that only move windows or show things run straight away. Links that read or write files, switch
+/// modules, pause Conductor or press keys in the front app ask first, unless that is allowed in General
+/// settings (any web page can open a link). No link can run a shell command.
 @MainActor
 enum LinkRouter {
 
     static func handle(_ url: URL) {
         let general = PreferencesStore.shared.config.general
         guard general.linksEnabled else {
-            Log.links.notice("Ignored a link because links are switched off: \(url.absoluteString, privacy: .public)")
+            Log.links.notice("Ignored a link because links are switched off: \(LinkCommand.loggableRoute(of: url), privacy: .public)")
             return
         }
-        Log.links.notice("Link: \(url.absoluteString, privacy: .public)")
+        // Only the route is logged: the values after "?" can be text or file paths.
+        Log.links.notice("Link: \(LinkCommand.loggableRoute(of: url), privacy: .public)")
 
         let command: LinkCommand
         do {
@@ -24,7 +26,13 @@ enum LinkRouter {
             Toast.shared.show("Conductor doesn't recognise this link", symbol: "questionmark.circle")
             return
         }
-        if command.safety == .touchesFiles, !general.linksMayUseFiles, !confirm(command) { return }
+        switch command.safety {
+        case .harmless: break
+        case .touchesFiles:
+            if !general.linksMayUseFiles, !confirm(command) { return }
+        case .changesSettings, .sendsInput:
+            if !general.linksMayChangeSettings, !confirmChange(command) { return }
+        }
         run(command)
     }
 
@@ -101,6 +109,28 @@ enum LinkRouter {
         case "convert": return \ConductorConfig.convert.enabled
         default: return nil
         }
+    }
+
+    /// Asks before a link changes settings or sends input, saying what it would do.
+    private static func confirmChange(_ command: LinkCommand) -> Bool {
+        let what: String
+        switch command {
+        case .pause: what = "pause Conductor"
+        case .resume: what = "resume Conductor"
+        case .action(.pause): what = "pause or resume Conductor"
+        case .module(let name, let change):
+            what = change == .toggle ? "switch \(name) on or off" : "switch \(name) \(change.rawValue)"
+        case .action(.system(let system)): what = "press \(system.displayName) in the app in front"
+        default: return true
+        }
+        let alert = NSAlert()
+        alert.messageText = "A link wants to \(what)"
+        alert.informativeText = "Allow it only if you started it. Links from Raycast, Stream Deck and scripts can be allowed for good in General settings."
+        alert.addButton(withTitle: "Allow")
+        alert.addButton(withTitle: "Cancel")
+        alert.alertStyle = .warning
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     /// Asks before a link uses files, naming them.
