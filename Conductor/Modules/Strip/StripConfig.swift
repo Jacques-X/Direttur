@@ -37,6 +37,17 @@ enum StripAction: String, Codable, CaseIterable {
     }
 }
 
+extension StripAction {
+    /// Whether holding the shortcut keeps repeating the action. Moving focus or the window along the
+    /// strip does; toggles (pin, overview, float) and size cycling run once per press.
+    var repeatsWhenHeld: Bool {
+        switch self {
+        case .focusLeft, .focusRight, .moveLeft, .moveRight: return true
+        default: return false
+        }
+    }
+}
+
 struct StripShortcut: Codable, Identifiable, Equatable {
     var id: String { action.rawValue }
     var action: StripAction

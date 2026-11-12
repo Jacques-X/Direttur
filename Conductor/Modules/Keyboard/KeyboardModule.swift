@@ -29,14 +29,13 @@ final class KeyboardModule: EventConsumer {
     // MARK: - EventConsumer
 
     func handle(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
-        let (config, appSpecificRemappers) = lock.withLock { (self.config, self.appSpecificRemappers) }
-        guard config.enabled else { return Unmanaged.passUnretained(event) }
-        guard let profile = config.currentProfile else { return Unmanaged.passUnretained(event) }
-
-        // Only process keyboard events
+        // Only keyboard events matter here; everything else leaves before any lock is taken.
         guard type == .keyDown || type == .keyUp || type == .flagsChanged else {
             return Unmanaged.passUnretained(event)
         }
+        let (config, appSpecificRemappers) = lock.withLock { (self.config, self.appSpecificRemappers) }
+        guard config.enabled else { return Unmanaged.passUnretained(event) }
+        guard let profile = config.currentProfile else { return Unmanaged.passUnretained(event) }
 
         // 1. App-specific remaps
         if let bundleId = AppFilter.frontmostBundleID() {

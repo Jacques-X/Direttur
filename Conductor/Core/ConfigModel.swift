@@ -378,6 +378,20 @@ struct SnapToEdgesConfig: Codable {
     }
 }
 
+extension WindowAction {
+    /// Whether holding the shortcut keeps repeating the action. Only the step-wise ones do (growing,
+    /// shrinking, nudging); holding Maximize, a half, Float or Undo runs it once, not 30 times a second.
+    var repeatsWhenHeld: Bool {
+        switch self {
+        case .makeLarger, .makeSmaller, .makeWider, .makeNarrower, .makeTaller, .makeShorter,
+             .moveLeft, .moveRight, .moveUp, .moveDown:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
 enum WindowAction: String, Codable, CaseIterable {
     case leftHalf = "left_half"
     case rightHalf = "right_half"

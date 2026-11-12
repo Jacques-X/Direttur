@@ -19,6 +19,8 @@ final class WindowModule: EventConsumer {
     private let mover = WindowMover.shared
     private let history: WindowHistory
     private var shortcuts: [HotkeyParser.Combo: WindowAction] = [:]
+    /// Input-thread only: keys whose key-down was swallowed, so their key-up is swallowed too.
+    private var suppressedKeyUps: Set<CGKeyCode> = []
     private var drag: DragState?
     private var snapRestoreFrames: [String: CGRect] = [:]
     private var previewWindow: NSWindow?
@@ -62,23 +64,48 @@ final class WindowModule: EventConsumer {
     // MARK: - EventConsumer
 
     func handle(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
-        let (config, shortcuts) = lock.withLock { (self.config, self.shortcuts) }
-        guard config.enabled else { return Unmanaged.passUnretained(event) }
+        // Events this module never looks at (most of them) leave before any lock is taken.
+        switch type {
+        case .keyDown, .keyUp, .leftMouseDown, .leftMouseDragged, .leftMouseUp: break
+        default: return Unmanaged.passUnretained(event)
+        }
+        // Only what is needed is read, not a copy of the whole configuration.
+        let (enabled, snapEnabled, shortcuts) = lock.withLock { (config.enabled, config.snapToEdges.enabled, self.shortcuts) }
+        guard enabled else { return Unmanaged.passUnretained(event) }
 
-        if config.snapToEdges.enabled {
+        if snapEnabled {
             handleDrag(type: type, event: event)
         }
-        guard type == .keyDown else { return Unmanaged.passUnretained(event) }
 
-        // Combo(event:) normalizes flags, so a dictionary lookup matches exactly like combo.matches(event:).
-        guard let action = shortcuts[HotkeyParser.Combo(event: event)] else {
+        switch type {
+        case .keyDown:
+            // Combo(event:) normalizes flags, so a dictionary lookup matches exactly like combo.matches(event:).
+            let combo = HotkeyParser.Combo(event: event)
+            guard let action = shortcuts[combo] else { return Unmanaged.passUnretained(event) }
+            suppressedKeyUps.insert(combo.keyCode)
+            // Holding the key repeats key-downs: only the step-wise actions (grow, shrink, nudge) repeat.
+            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 && !action.repeatsWhenHeld {
+                return nil
+            }
+            // Dispatch on main thread (AXUIElement must be called from main)
+            DispatchQueue.main.async { [weak self] in
+                self?.perform(action: action)
+            }
+            return nil  // suppress the hotkey event
+
+        case .keyUp:
+            // The key-down was swallowed, so the app must not see a key-up for it either.
+            let code = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+            if suppressedKeyUps.remove(code) != nil { return nil }
+            return Unmanaged.passUnretained(event)
+
+        default:
             return Unmanaged.passUnretained(event)
         }
-        // Dispatch on main thread (AXUIElement must be called from main)
-        DispatchQueue.main.async { [weak self] in
-            self?.perform(action: action)
-        }
-        return nil  // suppress the hotkey event
+    }
+
+    func inputSuspended() {
+        suppressedKeyUps.removeAll()
     }
 
     // MARK: - Drag snapping

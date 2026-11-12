@@ -124,12 +124,10 @@ final class EventBus: ObservableObject {
 
     private let scheduler: InputScheduling
 
-    // Protects `_consumers`. Written on the main thread; snapshotted on the input thread.
-    private let consumersLock = NSLock()
-    private var _consumers: [EventConsumer] = []
-
-    // Protects everything below it: shared between the main thread and the input thread.
+    // Protects everything below it, `_consumers` included: shared between the main thread and the
+    // input thread. One lock, taken once per event (see `dispatch`).
     private let stateLock = NSLock()
+    private var _consumers: [EventConsumer] = []
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var inputRecordingCount = 0
@@ -168,11 +166,11 @@ final class EventBus: ObservableObject {
     func endInputRecording() { stateLock.withLock { inputRecordingCount = max(0, inputRecordingCount - 1) } }
 
     func replaceConsumers(_ consumers: [EventConsumer]) {
-        consumersLock.withLock { _consumers = consumers }
+        stateLock.withLock { _consumers = consumers }
     }
 
     /// Read-only access for tests/debugging.
-    var consumers: [EventConsumer] { consumersLock.withLock { _consumers } }
+    var consumers: [EventConsumer] { stateLock.withLock { _consumers } }
 
     // MARK: - Lifecycle
 
@@ -195,7 +193,7 @@ final class EventBus: ObservableObject {
     }
 
     func register(_ consumer: EventConsumer) {
-        consumersLock.withLock { _consumers.append(consumer) }
+        stateLock.withLock { _consumers.append(consumer) }
     }
 
     /// Main thread.
@@ -424,22 +422,44 @@ final class EventBus: ObservableObject {
             return nil
         }
 
+        // One pass under one lock decides everything that depends on shared state: is a key being
+        // recorded, is this the pause shortcut, is input paused, and who the consumers are.
         let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
-        let bypassForRecording: Bool = stateLock.withLock {
-            if type == .keyUp, recordedKeysDown.remove(keyCode) != nil { return true }
+        enum Gate { case bypass, pauseKeyDown, pauseKeyUp, paused, proceed }
+        let (gate, snapshot) = stateLock.withLock { () -> (Gate, [EventConsumer]) in
+            if type == .keyUp, recordedKeysDown.remove(keyCode) != nil { return (.bypass, []) }
             if inputRecordingCount > 0 {
                 if type == .keyDown { recordedKeysDown.insert(keyCode) }
-                return true
+                return (.bypass, [])
             }
-            return false
+            switch type {
+            case .keyDown:
+                if let combo = pauseCombo, combo.matches(event: event) {
+                    pauseKeyUpPending = keyCode
+                    return (.pauseKeyDown, [])
+                }
+            case .keyUp:
+                if pauseKeyUpPending == keyCode {
+                    pauseKeyUpPending = nil
+                    return (.pauseKeyUp, [])
+                }
+            default:
+                break
+            }
+            if pausedFlag || autoPausedBy != nil { return (.paused, []) }
+            return (.proceed, _consumers)
         }
-        if bypassForRecording { return Unmanaged.passUnretained(event) }
-
-        if handlePauseShortcut(type: type, event: event, keyCode: keyCode) { return nil }
-        if isPausedNow { return Unmanaged.passUnretained(event) }
-
-        // Snapshot the consumers so a concurrent replaceConsumers() can't race us.
-        let snapshot = consumersLock.withLock { _consumers }
+        switch gate {
+        case .bypass, .paused:
+            return Unmanaged.passUnretained(event)
+        case .pauseKeyDown:
+            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { togglePaused() }
+            return nil
+        case .pauseKeyUp:
+            return nil
+        case .proceed:
+            break
+        }
 
         // Fan out to consumers in order; stop chain if one suppresses the event
         var current: CGEvent? = event
@@ -451,29 +471,6 @@ final class EventBus: ObservableObject {
 
         guard let final = current else { return nil }
         return Unmanaged.passUnretained(final)
-    }
-
-    /// Returns true when the event was the pause shortcut (or its key-up) and has been consumed.
-    private func handlePauseShortcut(type: CGEventType, event: CGEvent, keyCode: CGKeyCode) -> Bool {
-        switch type {
-        case .keyDown:
-            let matched: Bool = stateLock.withLock {
-                guard let combo = pauseCombo, combo.matches(event: event) else { return false }
-                pauseKeyUpPending = keyCode
-                return true
-            }
-            guard matched else { return false }
-            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { togglePaused() }
-            return true
-        case .keyUp:
-            return stateLock.withLock {
-                guard pauseKeyUpPending == keyCode else { return false }
-                pauseKeyUpPending = nil
-                return true
-            }
-        default:
-            return false
-        }
     }
 
     // MARK: - Synthetic event injection helpers

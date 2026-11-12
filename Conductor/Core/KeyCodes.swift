@@ -7,7 +7,8 @@ enum KeyCodes {
     // MARK: - Name → Code
 
     static func code(for name: String) -> CGKeyCode? {
-        nameToCode[name.lowercased()]
+        // Names in the settings are already lower case; only a hand-typed one needs lowercasing.
+        nameToCode[name] ?? nameToCode[name.lowercased()]
     }
 
     // MARK: - Code → Name

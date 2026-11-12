@@ -36,7 +36,15 @@ final class StripModule: EventConsumer {
 
     // MARK: - EventConsumer
 
+    func inputSuspended() {
+        suppressedKeyUps.removeAll()
+    }
+
     func handle(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        switch type {
+        case .keyDown, .keyUp, .leftMouseUp, .scrollWheel: break
+        default: return Unmanaged.passUnretained(event)
+        }
         let (config, shortcuts) = lock.withLock { (self.config, self.shortcuts) }
         guard config.enabled else { return Unmanaged.passUnretained(event) }
         let target = controller
@@ -46,6 +54,10 @@ final class StripModule: EventConsumer {
             let combo = HotkeyParser.Combo(event: event)
             guard let action = shortcuts[combo] else { return Unmanaged.passUnretained(event) }
             suppressedKeyUps.insert(combo.keyCode)
+            // Holding the key repeats key-downs: only moving along the strip repeats.
+            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 && !action.repeatsWhenHeld {
+                return nil
+            }
             DispatchQueue.main.async { [weak target] in target?.perform(action) }
             return nil
 
@@ -55,7 +67,7 @@ final class StripModule: EventConsumer {
             return Unmanaged.passUnretained(event)
 
         case .leftMouseUp:
-            // Give the window's final move/resize notification a moment to arrive first.
+            // Let the window settle after the button goes up, then see whether it was dragged.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak target] in
                 target?.userInteractionEnded()
             }
