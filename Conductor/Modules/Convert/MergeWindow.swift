@@ -38,7 +38,7 @@ enum MergeWindow {
         }, cancel: { [weak window] in
             window?.close()
         }))
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main {
+        if let screen = ScreenHelper.screen(containing: NSEvent.mouseLocation) ?? NSScreen.main {
             let area = screen.visibleFrame
             window.setFrameOrigin(CGPoint(x: area.midX - 230, y: area.midY - 190))
         }

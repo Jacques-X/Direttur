@@ -167,7 +167,7 @@ final class ConvertController {
         let mouse = NSEvent.mouseLocation
         let size = RingGeometry.size
         var frame = CGRect(x: mouse.x - size / 2, y: mouse.y - size / 2, width: size, height: size)
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) {
+        if let screen = ScreenHelper.screen(containing: mouse) {
             let area = screen.visibleFrame
             frame.origin.x = min(max(frame.minX, area.minX), area.maxX - size)
             frame.origin.y = min(max(frame.minY, area.minY), area.maxY - size)

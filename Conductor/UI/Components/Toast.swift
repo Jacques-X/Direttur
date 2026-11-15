@@ -33,7 +33,7 @@ final class Toast: @unchecked Sendable {
 
         // A quarter of the way up the display under the pointer.
         let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        let screen = ScreenHelper.screen(containing: mouse) ?? NSScreen.main
         let area = screen?.visibleFrame ?? .zero
         let size = Self.canvas
         let frame = CGRect(x: area.midX - size.width / 2, y: area.minY + area.height * 0.22 - size.height / 2 + 22,

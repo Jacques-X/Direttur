@@ -19,16 +19,9 @@ enum ScreenHelper {
         }) ?? NSScreen.main ?? NSScreen()
     }
 
-    static func nextScreen(after screen: NSScreen) -> NSScreen {
-        let screens = NSScreen.screens
-        guard let idx = screens.firstIndex(of: screen) else { return screen }
-        return screens[(idx + 1) % screens.count]
-    }
-
-    static func prevScreen(before screen: NSScreen) -> NSScreen {
-        let screens = NSScreen.screens
-        guard let idx = screens.firstIndex(of: screen) else { return screen }
-        return screens[(idx - 1 + screens.count) % screens.count]
+    /// The screen whose frame contains a point in Quartz/NS space (bottom-left origin), if any.
+    static func screen(containing point: CGPoint) -> NSScreen? {
+        NSScreen.screens.first { $0.frame.contains(point) }
     }
 
     // MARK: - Coordinate conversion
@@ -40,25 +33,14 @@ enum ScreenHelper {
     }
 
     /// Convert a Quartz/NSScreen rect to AX space.
-    static func quartzToAX(rect: CGRect) -> CGRect {
-        let mainH = primaryScreenHeight
-        return CGRect(
-            x: rect.minX,
-            y: mainH - rect.maxY,
-            width: rect.width,
-            height: rect.height
-        )
-    }
+    static func quartzToAX(rect: CGRect) -> CGRect { flipped(rect) }
 
     /// Convert an AX-space rect to Quartz space.
-    static func axToQuartz(rect: CGRect) -> CGRect {
-        let mainH = primaryScreenHeight
-        return CGRect(
-            x: rect.minX,
-            y: mainH - rect.maxY,
-            width: rect.width,
-            height: rect.height
-        )
+    static func axToQuartz(rect: CGRect) -> CGRect { flipped(rect) }
+
+    /// Flipping around the primary screen's height is its own inverse, so one formula serves both directions.
+    private static func flipped(_ rect: CGRect) -> CGRect {
+        CGRect(x: rect.minX, y: primaryScreenHeight - rect.maxY, width: rect.width, height: rect.height)
     }
 
     // MARK: - Private helpers

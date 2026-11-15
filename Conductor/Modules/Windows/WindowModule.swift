@@ -151,7 +151,7 @@ final class WindowModule: EventConsumer {
             DispatchQueue.main.async { [weak self] in
                 guard let self, let drag = self.drag else { return }
                 if drag.didBegin, let action = self.snapAction(at: location),
-                   let screen = NSScreen.screens.first(where: { $0.frame.contains(location) }) ?? NSScreen.main,
+                   let screen = ScreenHelper.screen(containing: location) ?? NSScreen.main,
                    let quartzTarget = WindowActions.targetFrame(for: action, screen: screen) {
                     self.history.push(windowId: drag.windowId, frame: drag.originalAXFrame)
                     if self.snapRestoreFrames.count >= Self.maxSnapRestoreEntries {
@@ -193,7 +193,7 @@ final class WindowModule: EventConsumer {
     }
 
     private func snapAction(at point: CGPoint) -> WindowAction? {
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) else { return nil }
+        guard let screen = ScreenHelper.screen(containing: point) else { return nil }
         let frame = screen.visibleFrame
         // Compute per-axis thresholds so a 2.5 % fraction feels consistent on any display size.
         let fraction = lock.withLock { config.snapToEdges.thresholdFraction }
@@ -216,7 +216,7 @@ final class WindowModule: EventConsumer {
 
     private func showPreview(for action: WindowAction?, at point: CGPoint) {
         guard let action,
-              let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }),
+              let screen = ScreenHelper.screen(containing: point),
               let frame = WindowActions.targetFrame(for: action, screen: screen) else {
             hidePreview()
             return
