@@ -43,7 +43,7 @@ final class QuitOnClose {
         workspaceTokens.append(center.addObserver(
             forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main
         ) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            guard let app = note.runningApplication else { return }
             // A launching app often isn't ready to be observed yet.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 guard let self, self.isRunning, self.isCandidate(app) else { return }
@@ -53,7 +53,7 @@ final class QuitOnClose {
         workspaceTokens.append(center.addObserver(
             forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
         ) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            guard let app = note.runningApplication else { return }
             self?.forget(app.processIdentifier)
         })
         // Windows on other Spaces become visible to Accessibility once you go there.

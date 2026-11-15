@@ -331,7 +331,7 @@ final class EventBus: ObservableObject {
             activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
             ) { [weak self] note in
-                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                let app = note.runningApplication
                 self?.frontmostAppChanged(app)
             }
         }

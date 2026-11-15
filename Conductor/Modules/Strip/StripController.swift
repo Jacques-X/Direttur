@@ -189,7 +189,7 @@ final class StripController: WindowWatcherDelegate {
         observers.append((NSWorkspace.shared.notificationCenter, NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            guard let app = note.runningApplication else { return }
             self?.scheduleActivation(app)
         }))
 

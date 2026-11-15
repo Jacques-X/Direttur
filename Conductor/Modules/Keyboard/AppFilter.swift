@@ -22,7 +22,7 @@ enum AppFilter {
             object: nil,
             queue: .main
         ) { note in
-            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let app = note.runningApplication
             setCached(app?.bundleIdentifier)
         }
     }
@@ -44,5 +44,12 @@ enum AppFilter {
             return bundleId.hasPrefix(prefix)
         }
         return bundleId == pattern
+    }
+}
+
+extension Notification {
+    /// The app an NSWorkspace launch, activation or termination notification is about.
+    var runningApplication: NSRunningApplication? {
+        userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
     }
 }
