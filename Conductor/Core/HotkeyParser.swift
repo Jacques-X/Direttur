@@ -41,10 +41,7 @@ enum HotkeyParser {
 
         /// Build a normalized Combo from a live event.
         init(event: CGEvent) {
-            self.init(
-                keyCode: CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode)),
-                flags: event.flags
-            )
+            self.init(keyCode: event.keyCode, flags: event.flags)
         }
 
         /// Check if an event matches this combo.
@@ -65,4 +62,12 @@ enum HotkeyParser {
             return modStr + KeyCodes.displayName(for: keyCode)
         }
     }
+}
+
+extension CGEvent {
+    /// The key a key event is for.
+    var keyCode: CGKeyCode { CGKeyCode(getIntegerValueField(.keyboardEventKeycode)) }
+
+    /// A key-down sent again because the key is being held.
+    var isAutorepeat: Bool { getIntegerValueField(.keyboardEventAutorepeat) != 0 }
 }

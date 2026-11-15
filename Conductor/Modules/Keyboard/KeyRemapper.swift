@@ -39,7 +39,7 @@ final class KeyRemapper {
 
     /// Try to apply a remap. Returns the (modified) event, or nil if the event was not matched.
     func apply(event: CGEvent) -> CGEvent? {
-        let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+        let keyCode = event.keyCode
         let flags = event.flags
         let type = event.type
 

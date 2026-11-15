@@ -78,7 +78,7 @@ final class KeyboardCleaningMode: ObservableObject {
     private func isEmergencyRelease(type: CGEventType, event: CGEvent) -> Bool {
         guard type == .keyDown else { return false }
 
-        let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+        let keyCode = event.keyCode
         guard keyCode == KeyCodes.code(for: "escape") else { return false }
 
         let required: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand]
@@ -425,7 +425,7 @@ final class EventBus: ObservableObject {
 
         // One pass under one lock decides everything that depends on shared state: is a key being
         // recorded, is this the pause shortcut, is input paused, and who the consumers are.
-        let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+        let keyCode = event.keyCode
         enum Gate { case bypass, pauseKeyDown, pauseKeyUp, paused, proceed }
         let (gate, snapshot) = stateLock.withLock { () -> (Gate, [EventConsumer]) in
             if type == .keyUp, recordedKeysDown.remove(keyCode) != nil { return (.bypass, []) }
@@ -454,7 +454,7 @@ final class EventBus: ObservableObject {
         case .bypass, .paused:
             return Unmanaged.passUnretained(event)
         case .pauseKeyDown:
-            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { togglePaused() }
+            if !event.isAutorepeat { togglePaused() }
             return nil
         case .pauseKeyUp:
             return nil

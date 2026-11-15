@@ -185,7 +185,7 @@ final class MouseButtonRecorder: ObservableObject {
                     input = .mouseButton(button)
                 case .keyDown:
                     input = .keyCombo(HotkeyParser.Combo(
-                        keyCode: CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode)),
+                        keyCode: event.keyCode,
                         flags: event.flags
                     ))
                 default:

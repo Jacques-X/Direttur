@@ -34,13 +34,12 @@ final class ShelfModule: EventConsumer {
             }
             suppressedKeyUps.insert(combo.keyCode)
             // Auto-repeat would toggle the tray over and over; only the first press counts.
-            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+            if !event.isAutorepeat {
                 Task { @MainActor in ShelfController.current?.toggle() }
             }
             return nil
         case .keyUp:
-            let code = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
-            if suppressedKeyUps.remove(code) != nil { return nil }
+            if suppressedKeyUps.remove(event.keyCode) != nil { return nil }
             return Unmanaged.passUnretained(event)
         default:
             return Unmanaged.passUnretained(event)

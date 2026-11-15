@@ -85,13 +85,13 @@ final class ComplexModificationEngine {
     // MARK: - Key Down
 
     private func handleKeyDown(proxy: CGEventTapProxy, event: CGEvent, rules: [ComplexModification]) -> CGEvent? {
-        let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+        let keyCode = event.keyCode
 
         // Autorepeat: must not re-enter the tap-hold state machine (it would keep
         // resetting pendingDecision so a hold never commits, and pile up timers),
         // and must not pollute sequence detection. Suppress repeats of a key whose
         // original down we swallowed; pass everything else through (with hold flags).
-        if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
+        if event.isAutorepeat {
             for rule in rules where rule.type == .tapHold && rule.from.keyCode == keyCode {
                 switch stateStore.state(for: rule.id).phase {
                 case .pendingDecision, .holdActive:
@@ -151,7 +151,7 @@ final class ComplexModificationEngine {
     // MARK: - Key Up
 
     private func handleKeyUp(proxy: CGEventTapProxy, event: CGEvent, rules: [ComplexModification]) -> CGEvent? {
-        let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+        let keyCode = event.keyCode
 
         for rule in rules where rule.type == .tapHold {
             guard rule.from.keyCode == keyCode else { continue }
@@ -199,7 +199,7 @@ final class ComplexModificationEngine {
     // MARK: - Flags Changed (for modifier-key remaps like Caps Lock)
 
     private func handleFlagsChanged(proxy: CGEventTapProxy, event: CGEvent, rules: [ComplexModification]) -> CGEvent? {
-        let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+        let keyCode = event.keyCode
         for rule in rules where rule.type == .tapHold && rule.from.keyCode == keyCode {
             guard let flag = Self.modifierFlag(for: keyCode) else { continue }
             let isDown = event.flags.contains(flag)

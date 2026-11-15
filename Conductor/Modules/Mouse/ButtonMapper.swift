@@ -245,7 +245,7 @@ final class ButtonMapper {
 
         if isDown, let mapping = keyboardMappings[combo] {
             // Ignore autorepeat so a held trigger doesn't re-fire the action.
-            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
+            if !event.isAutorepeat,
                let action = mapping.resolvedAction(.click) {
                 ActionRunner.run(action)
             }

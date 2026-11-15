@@ -84,7 +84,7 @@ final class WindowModule: EventConsumer {
             guard let action = shortcuts[combo] else { return Unmanaged.passUnretained(event) }
             suppressedKeyUps.insert(combo.keyCode)
             // Holding the key repeats key-downs: only the step-wise actions (grow, shrink, nudge) repeat.
-            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 && !action.repeatsWhenHeld {
+            if event.isAutorepeat && !action.repeatsWhenHeld {
                 return nil
             }
             // Dispatch on main thread (AXUIElement must be called from main)
@@ -95,8 +95,7 @@ final class WindowModule: EventConsumer {
 
         case .keyUp:
             // The key-down was swallowed, so the app must not see a key-up for it either.
-            let code = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
-            if suppressedKeyUps.remove(code) != nil { return nil }
+            if suppressedKeyUps.remove(event.keyCode) != nil { return nil }
             return Unmanaged.passUnretained(event)
 
         default:

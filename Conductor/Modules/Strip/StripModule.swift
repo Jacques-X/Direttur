@@ -55,15 +55,14 @@ final class StripModule: EventConsumer {
             guard let action = shortcuts[combo] else { return Unmanaged.passUnretained(event) }
             suppressedKeyUps.insert(combo.keyCode)
             // Holding the key repeats key-downs: only moving along the strip repeats.
-            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 && !action.repeatsWhenHeld {
+            if event.isAutorepeat && !action.repeatsWhenHeld {
                 return nil
             }
             DispatchQueue.main.async { [weak target] in target?.perform(action) }
             return nil
 
         case .keyUp:
-            let code = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
-            if suppressedKeyUps.remove(code) != nil { return nil }
+            if suppressedKeyUps.remove(event.keyCode) != nil { return nil }
             return Unmanaged.passUnretained(event)
 
         case .leftMouseUp:
