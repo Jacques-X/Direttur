@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftTerm
 
 /// The shell behind the shelf's Terminal tab. One session for as long as Conductor runs: closing the
@@ -37,6 +38,51 @@ final class ShelfTerminal: NSObject, LocalProcessTerminalViewDelegate {
         } else {
             view.send(txt: urls.map { Self.shellQuoted($0.path) }.joined(separator: " ") + " ")
         }
+    }
+
+    /// Result of asking the shell to go to a folder.
+    enum ChangeResult { case changed, busy, missing }
+
+    /// Takes the shell to `path`. Clears whatever is typed at the prompt first (Control-U) so the command
+    /// is clean, and does nothing while a program is running in the shell, where the text would go to
+    /// that program instead.
+    func changeDirectory(to path: String) -> ChangeResult {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            return .missing
+        }
+        startIfNeeded()
+        guard !hasRunningProgram else { return .busy }
+        view.send(txt: "\u{15}cd \(Self.shellQuoted(path))\r")
+        return .changed
+    }
+
+    /// The folder the shell is in now, read from the system (the shell itself need not report it).
+    var currentDirectory: String? {
+        guard isRunning, let pid = shellPid else { return nil }
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        let path = withUnsafePointer(to: &info.pvi_cdir.vip_path) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+        }
+        return path.isEmpty ? nil : path
+    }
+
+    private var shellPid: pid_t? {
+        let pid = view.process.shellPid
+        return pid > 0 ? pid : nil
+    }
+
+    /// True while a program other than the shell owns the terminal (an editor, a build, `ssh`). Background
+    /// helpers started by your shell setup don't count: only the foreground process group matters.
+    private var hasRunningProgram: Bool {
+        guard let pid = shellPid else { return false }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return false }
+        // e_tpgid: the terminal's foreground process group. The shell leads its own group at the prompt.
+        return info.e_tpgid != 0 && info.e_tpgid != info.pbi_pgid
     }
 
     /// Types text into the shell as if pasted (no Return).

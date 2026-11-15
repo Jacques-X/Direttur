@@ -1,8 +1,9 @@
 import AppKit
 import QuartzCore
 
-/// The circular window overview: a full-screen panel that shows one display's strip windows on a
-/// rotating ring. Pure presentation; `StripController` decides what selecting or reordering does.
+/// The circular window overview: one full-screen panel per display, each showing that display's strip
+/// windows on a rotating ring. Dragging a window off its ring and dropping it on another display's ring
+/// moves it there. Pure presentation; `StripController` decides what selecting, reordering or moving does.
 final class OverviewController {
 
     struct Item {
@@ -13,84 +14,212 @@ final class OverviewController {
         let icon: NSImage?
     }
 
+    /// One display's ring.
+    struct Display {
+        let id: String
+        let screen: NSScreen
+        var items: [Item]
+        var selected: Int
+    }
+
     /// The user picked a window (click, Return, Space).
     var onSelect: ((String) -> Void)?
-    /// The order changed; keys are in the new strip order.
-    var onReorder: (([String]) -> Void)?
+    /// The order on one display changed: display id, and the keys in the new strip order.
+    var onReorder: ((String, [String]) -> Void)?
+    /// A window was dropped on another display: key, that display's id, and the position on its ring.
+    /// Returns whether the move happened.
+    var onMove: ((String, String, Int) -> Bool)?
     /// The overview went away (for any reason).
     var onClose: (() -> Void)?
 
-    private var panel: OverviewPanel?
-    private var view: OverviewView?
+    private var panels: [String: OverviewPanel] = [:]
+    private var views: [String: OverviewView] = [:]
+    private var screens: [String: NSScreen] = [:]
+    private var itemsByDisplay: [String: [Item]] = [:]
+    private var thumbnails: [String: NSImage] = [:]
+    /// A copy of the dragged card that follows the pointer across displays.
+    private var ghost: NSPanel?
 
-    var isOpen: Bool { panel != nil }
+    var isOpen: Bool { !panels.isEmpty }
 
-    func show(on screen: NSScreen, items: [Item], selected: Int, thumbnails: [String: NSImage]) {
+    func show(displays: [Display], keyDisplayID: String?, thumbnails: [String: NSImage]) {
         close(animated: false)
-        guard !items.isEmpty else { return }
+        guard displays.contains(where: { !$0.items.isEmpty }) else { return }
+        self.thumbnails = thumbnails
+        let multiple = displays.count > 1
 
-        let panel = OverviewPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
-                                  backing: .buffered, defer: false)
-        panel.level = .popUpMenu
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.hidesOnDeactivate = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        panel.setFrame(screen.frame, display: false)
+        for display in displays {
+            let id = display.id
+            let screen = display.screen
+            let panel = OverviewPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                      backing: .buffered, defer: false)
+            panel.level = .popUpMenu
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = false
+            panel.hidesOnDeactivate = false
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            panel.setFrame(screen.frame, display: false)
 
-        let view = OverviewView(frame: CGRect(origin: .zero, size: screen.frame.size),
-                                items: items, selected: selected, scale: screen.backingScaleFactor)
-        for (key, image) in thumbnails { view.setThumbnail(image, for: key) }
-        view.onSelect = { [weak self] key in
-            self?.onSelect?(key)
-            self?.close()
+            let view = OverviewView(frame: CGRect(origin: .zero, size: screen.frame.size),
+                                    items: display.items, selected: display.selected,
+                                    scale: screen.backingScaleFactor)
+            for (key, image) in thumbnails { view.setThumbnail(image, for: key) }
+            view.onSelect = { [weak self] key in
+                self?.onSelect?(key)
+                self?.close()
+            }
+            view.onReorder = { [weak self] keys in
+                guard let self else { return }
+                let byKey = Dictionary((self.itemsByDisplay[id] ?? []).map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+                self.itemsByDisplay[id] = keys.compactMap { byKey[$0] }
+                self.onReorder?(id, keys)
+            }
+            view.onDismiss = { [weak self] in self?.close() }
+            if multiple {
+                view.onDragOutside = { [weak self] key, point in self?.dragOutside(from: id, key: key, at: point) }
+                view.onDragReturned = { [weak self] in self?.cancelGhost() }
+                view.onDropOutside = { [weak self] key, point in self?.dropOutside(from: id, key: key, at: point) }
+            }
+
+            panel.contentView = view
+            panel.alphaValue = 0
+            panels[id] = panel
+            views[id] = view
+            screens[id] = screen
+            itemsByDisplay[id] = display.items
         }
-        view.onReorder = { [weak self] keys in self?.onReorder?(keys) }
-        view.onDismiss = { [weak self] in self?.close() }
 
-        panel.contentView = view
-        panel.alphaValue = 0
-        panel.makeKeyAndOrderFront(nil)
-        panel.makeFirstResponder(view)
+        // The display the user is working on gets the keyboard; the others just show.
+        let keyID = keyDisplayID.flatMap { panels[$0] != nil ? $0 : nil } ?? displays.first?.id
+        for (id, panel) in panels where id != keyID { panel.orderFront(nil) }
+        if let keyID, let panel = panels[keyID], let view = views[keyID] {
+            panel.makeKeyAndOrderFront(nil)
+            panel.makeFirstResponder(view)
+        }
         // The backdrop fades in while the ring springs up from slightly smaller.
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = Motion.reduceMotion ? 0.12 : 0.2
-            context.timingFunction = Motion.easeOutCurve
-            panel.animator().alphaValue = 1
+        for (_, panel) in panels {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = Motion.reduceMotion ? 0.12 : 0.2
+                context.timingFunction = Motion.easeOutCurve
+                panel.animator().alphaValue = 1
+            }
         }
-        view.playEntrance()
-        self.panel = panel
-        self.view = view
+        for (_, view) in views { view.playEntrance() }
     }
 
     func setThumbnail(_ image: NSImage, for key: String) {
-        view?.setThumbnail(image, for: key)
+        thumbnails[key] = image
+        for (_, view) in views { view.setThumbnail(image, for: key) }
     }
 
-    func swipeMoved(dx: Double) { view?.swipeMoved(dx: dx) }
-    func swipeEnded(velocity: Double) { view?.swipeEnded(velocity: velocity) }
+    /// Trackpad or mouse swipes turn the ring on the display under the pointer.
+    func swipeMoved(dx: Double) { viewUnderPointer()?.swipeMoved(dx: dx) }
+    func swipeEnded(velocity: Double) { viewUnderPointer()?.swipeEnded(velocity: velocity) }
+
+    private func viewUnderPointer() -> OverviewView? {
+        displayID(at: NSEvent.mouseLocation).flatMap { views[$0] } ?? views.values.first
+    }
 
     func close(animated: Bool = true) {
-        guard let panel else { return }
-        let view = self.view
-        self.panel = nil
-        self.view = nil
-        let finish = {
-            panel.orderOut(nil)
-            panel.contentView = nil
-        }
-        if animated {
-            view?.playExit()
-            NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.16
-                context.timingFunction = Motion.easeInCurve
-                panel.animator().alphaValue = 0
-            }, completionHandler: finish)
-        } else {
-            finish()
+        guard !panels.isEmpty else { return }
+        cancelGhost()
+        let closing = panels
+        let closingViews = views
+        panels = [:]
+        views = [:]
+        screens = [:]
+        itemsByDisplay = [:]
+        thumbnails = [:]
+        for (id, panel) in closing {
+            let finish = {
+                panel.orderOut(nil)
+                panel.contentView = nil
+            }
+            if animated {
+                closingViews[id]?.playExit()
+                NSAnimationContext.runAnimationGroup({ context in
+                    context.duration = 0.16
+                    context.timingFunction = Motion.easeInCurve
+                    panel.animator().alphaValue = 0
+                }, completionHandler: finish)
+            } else {
+                finish()
+            }
         }
         onClose?()
+    }
+
+    // MARK: - Dragging a window to another display
+
+    /// Which display's ring the pointer is over. `point` is in global (Cocoa) screen coordinates.
+    private func displayID(at point: CGPoint) -> String? {
+        screens.first { $0.value.frame.contains(point) }?.key
+    }
+
+    /// The window is being dragged outside its own display: a copy follows the pointer, and the ring
+    /// under it lights up as the place to drop.
+    private func dragOutside(from id: String, key: String, at point: CGPoint) {
+        showGhost(for: key, at: point)
+        let target = displayID(at: point)
+        for (otherID, view) in views { view.setDropHighlight(otherID == target && otherID != id) }
+    }
+
+    private func cancelGhost() {
+        ghost?.orderOut(nil)
+        ghost = nil
+        for (_, view) in views { view.setDropHighlight(false) }
+    }
+
+    private func showGhost(for key: String, at point: CGPoint) {
+        if ghost == nil {
+            let size = views.values.lazy.compactMap { $0.cardSize(for: key) }.first ?? CGSize(width: 240, height: 160)
+            let panel = NSPanel(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+            panel.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = true
+            panel.ignoresMouseEvents = true
+            panel.hidesOnDeactivate = false
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            let icon = itemsByDisplay.values.flatMap { $0 }.first { $0.key == key }?.icon
+            let imageView = NSImageView(frame: CGRect(origin: .zero, size: size))
+            imageView.image = thumbnails[key] ?? icon
+            imageView.imageScaling = .scaleProportionallyUpOrDown
+            imageView.wantsLayer = true
+            imageView.layer?.cornerRadius = 12
+            imageView.layer?.masksToBounds = true
+            imageView.layer?.backgroundColor = NSColor(white: 0.16, alpha: 1).cgColor
+            panel.contentView = imageView
+            panel.orderFrontRegardless()
+            ghost = panel
+        }
+        guard let ghost else { return }
+        ghost.setFrameOrigin(CGPoint(x: point.x - ghost.frame.width / 2, y: point.y - ghost.frame.height / 2))
+    }
+
+    /// The button came up with the window outside its own display: move it to the ring it was dropped on.
+    private func dropOutside(from id: String, key: String, at point: CGPoint) {
+        cancelGhost()
+        guard let target = displayID(at: point), target != id,
+              let screen = screens[target], let targetView = views[target],
+              var source = itemsByDisplay[id], let item = source.first(where: { $0.key == key }),
+              // To the ring's own top-left coordinates.
+              case let local = CGPoint(x: point.x - screen.frame.minX, y: screen.frame.maxY - point.y),
+              case let index = targetView.insertionIndex(at: local),
+              onMove?(key, target, index) == true
+        else {
+            views[id]?.restoreCards()
+            return
+        }
+        var destination = itemsByDisplay[target] ?? []
+        source.removeAll { $0.key == key }
+        destination.insert(item, at: min(max(index, 0), destination.count))
+        itemsByDisplay[id] = source
+        itemsByDisplay[target] = destination
+        views[id]?.reload(items: source, selected: 0)
+        targetView.reload(items: destination, selected: min(max(index, 0), max(destination.count - 1, 0)))
     }
 }
 
@@ -160,6 +289,10 @@ private final class OverviewView: NSView {
     var onSelect: ((String) -> Void)?
     var onReorder: (([String]) -> Void)?
     var onDismiss: (() -> Void)?
+    /// A card is being dragged beyond this display (global screen point), back onto it, or dropped outside it.
+    var onDragOutside: ((String, CGPoint) -> Void)?
+    var onDragReturned: (() -> Void)?
+    var onDropOutside: ((String, CGPoint) -> Void)?
 
     private var keys: [String]
     private var rotation: Double
@@ -173,6 +306,12 @@ private final class OverviewView: NSView {
     private let animator = StripAnimator()
 
     private var pressedKey: String?
+    /// The dragged card is beyond this display's edge (its copy follows the pointer elsewhere).
+    private var draggedOutside = false
+    private let scaleFactor: CGFloat
+    private var thumbnailImages: [String: NSImage] = [:]
+    private let emptyNote = CATextLayer()
+    private let dropHighlight = CALayer()
     private var downPoint: CGPoint = .zero
     private var grabOffset: CGSize = .zero
     private var dragging = false
@@ -186,6 +325,7 @@ private final class OverviewView: NSView {
     init(frame: CGRect, items: [OverviewController.Item], selected: Int, scale: CGFloat) {
         keys = items.map(\.key)
         rotation = Double(min(max(selected, 0), max(items.count - 1, 0)))
+        scaleFactor = scale
         super.init(frame: frame)
         wantsLayer = true
         layer?.backgroundColor = NSColor(white: 0, alpha: 0.35).cgColor
@@ -205,19 +345,79 @@ private final class OverviewView: NSView {
         stage.frame = ring.bounds
         ringLayer.addSublayer(stage)
 
+        dropHighlight.frame = bounds.insetBy(dx: 14, dy: 14)
+        dropHighlight.cornerRadius = 28
+        dropHighlight.borderWidth = 3
+        dropHighlight.borderColor = NSColor(white: 1, alpha: 0.55).cgColor
+        dropHighlight.backgroundColor = NSColor(white: 1, alpha: 0.06).cgColor
+        dropHighlight.opacity = 0
+        ringLayer.addSublayer(dropHighlight)
+
+        emptyNote.string = "No windows here. Drag one in from another display."
+        emptyNote.fontSize = 15
+        emptyNote.alignmentMode = .center
+        emptyNote.foregroundColor = NSColor(white: 1, alpha: 0.6).cgColor
+        emptyNote.contentsScale = scale
+        emptyNote.frame = CGRect(x: 0, y: bounds.height / 2 - 12, width: bounds.width, height: 24)
+        ringLayer.addSublayer(emptyNote)
+
+        makeCards(items)
+    }
+
+    /// Builds one card per item, sized for the ring they will share.
+    private func makeCards(_ items: [OverviewController.Item]) {
         for item in items {
-            let size = OverviewLayout.cardSize(aspect: item.aspect, count: items.count, in: frame.size)
-            let card = CardLayer(size: size, title: item.title, icon: item.icon, scale: scale)
+            let size = OverviewLayout.cardSize(aspect: item.aspect, count: items.count, in: bounds.size)
+            let card = CardLayer(size: size, title: item.title, icon: item.icon, scale: scaleFactor)
+            if let image = thumbnailImages[item.key] { card.setPicture(image) }
             stage.addSublayer(card)
             cards[item.key] = card
             cardSizes[item.key] = size
         }
+        emptyNote.isHidden = !items.isEmpty
         layoutAll(animated: false)
+    }
+
+    /// Replaces the ring's windows (after one moved to or from another display).
+    func reload(items: [OverviewController.Item], selected: Int) {
+        animator.cancel()
+        for (_, card) in cards { card.removeFromSuperlayer() }
+        cards.removeAll()
+        cardSizes.removeAll()
+        keys = items.map(\.key)
+        rotation = Double(min(max(selected, 0), max(items.count - 1, 0)))
+        makeCards(items)
+        playEntrance()
+    }
+
+    /// Size of a card on this ring, for the copy that follows the pointer.
+    func cardSize(for key: String) -> CGSize? {
+        guard let size = cardSizes[key], let index = keys.firstIndex(of: key) else { return nil }
+        let scale = slot(at: index).scale
+        return CGSize(width: size.width * scale, height: size.height * scale)
+    }
+
+    /// Where a window dropped at `point` (top-left coordinates) would sit on the ring.
+    func insertionIndex(at point: CGPoint) -> Int {
+        guard !keys.isEmpty else { return 0 }
+        return OverviewLayout.nearestSlot(to: point, count: keys.count, rotation: rotation, in: bounds.size)
+    }
+
+    /// Lights up this ring as the place a dragged window would land.
+    func setDropHighlight(_ on: Bool) {
+        dropHighlight.opacity = on ? 1 : 0
+    }
+
+    /// The drag went nowhere: the hidden card comes back to its place.
+    func restoreCards() {
+        draggedOutside = false
+        layoutAll(animated: true)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
     func setThumbnail(_ image: NSImage, for key: String) {
+        thumbnailImages[key] = image
         cards[key]?.setPicture(image)
     }
 
@@ -376,6 +576,25 @@ private final class OverviewView: NSView {
             CATransaction.commit()
         }
 
+        // Beyond this display's edge (with another display showing): a copy follows the pointer there.
+        let inside = point.x >= 0 && point.x <= bounds.width && point.y >= 0 && point.y <= bounds.height
+        if !inside, onDragOutside != nil {
+            if !draggedOutside {
+                draggedOutside = true
+                CATransaction.begin()
+                CATransaction.setAnimationDuration(0.12)
+                card.opacity = 0
+                CATransaction.commit()
+            }
+            onDragOutside?(pressed, NSEvent.mouseLocation)
+            return
+        }
+        if draggedOutside {
+            draggedOutside = false
+            card.opacity = 1
+            onDragReturned?()
+        }
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         card.position = toLayer(CGPoint(x: point.x + grabOffset.width, y: point.y + grabOffset.height))
@@ -392,6 +611,11 @@ private final class OverviewView: NSView {
         defer {
             pressedKey = nil
             dragging = false
+        }
+        if dragging, draggedOutside, let pressed = pressedKey {
+            draggedOutside = false
+            onDropOutside?(pressed, NSEvent.mouseLocation)
+            return
         }
         if dragging {
             layoutAll(animated: true)

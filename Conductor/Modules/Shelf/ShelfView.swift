@@ -126,19 +126,75 @@ struct ShelfView: View {
     )
 
     private var terminalArea: some View {
-        ZStack {
-            if model.terminalReady {
-                ShelfTerminalHost(terminal: controller.terminal)
+        VStack(spacing: 6) {
+            bookmarksBar
+            ZStack {
+                if model.terminalReady {
+                    ShelfTerminalHost(terminal: controller.terminal)
+                }
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(8)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(Color(white: 0.07))
             )
-            .padding(.top, 8)
-            .padding(.bottom, 22)
+        }
+        .padding(.top, 6)
+        .padding(.bottom, 22)
+    }
+
+    /// Saved folders: click one and the shell goes there. The + saves the folder the shell is in now.
+    private var bookmarksBar: some View {
+        HStack(spacing: 6) {
+            Button { controller.bookmarkCurrentDirectory() } label: {
+                Image(systemName: "bookmark")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 24, height: 22)
+                    .background(Capsule().fill(Color.white.opacity(0.1)))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Save the terminal's current folder")
+            .accessibilityLabel("Save the current folder")
+
+            if model.terminalBookmarks.isEmpty {
+                Text("Save folders here to jump to them with one click")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.white.opacity(0.4))
+                Spacer(minLength: 0)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(model.terminalBookmarks) { bookmark in
+                            bookmarkChip(bookmark)
+                        }
+                    }
+                }
+            }
+        }
+        .foregroundStyle(Color.white.opacity(0.9))
+        .frame(height: ShelfLayout.terminalBarHeight - 8)
+    }
+
+    private func bookmarkChip(_ bookmark: TerminalBookmark) -> some View {
+        Button { controller.openBookmark(bookmark) } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "folder.fill").font(.system(size: 10))
+                    .foregroundStyle(Color.white.opacity(0.55))
+                Text(bookmark.name).font(.system(size: 11, weight: .medium)).lineLimit(1)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 22)
+            .background(Capsule().fill(Color.white.opacity(0.1)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help((bookmark.path as NSString).abbreviatingWithTildeInPath)
+        .contextMenu {
+            Button("Show in Finder") { controller.revealBookmark(bookmark) }
+            Button("Remove", role: .destructive) { controller.removeBookmark(bookmark) }
+        }
     }
 
     /// The header shares the top row with the notch, so it is split: tabs on the left, buttons on the

@@ -14,6 +14,25 @@ final class ButtonMapper {
     // so a combo-keyed set would fail to match the corresponding key-up.
     private var suppressedKeyUps: Set<CGKeyCode> = []
     private var activeGesture: ActiveGesture?
+    /// A button held for "Swipe the Strip". Input thread only.
+    private var swipe: SwipeState?
+
+    private struct SwipeState {
+        enum Axis { case undecided, horizontal, vertical }
+        let button: Int
+        var totalX: CGFloat = 0
+        var totalY: CGFloat = 0
+        var axis = Axis.undecided
+        var pending: CGFloat = 0
+        var lastSent: CFTimeInterval = 0
+        /// Recent horizontal positions, for the speed at release.
+        var samples: [(time: CFTimeInterval, x: CGFloat)] = []
+    }
+
+    /// How far the pointer moves before the swipe commits to sideways or up and down.
+    static let swipeLockDistance: CGFloat = 10
+    /// Moves reach the strip at most this often (a fast mouse sends far more events).
+    static let swipeSendInterval: CFTimeInterval = 1.0 / 90
 
     private struct ActiveGesture {
         let id: Int
@@ -57,6 +76,8 @@ final class ButtonMapper {
             },
             uniquingKeysWith: { _, newer in newer }
         )
+        // Never leave the pointer frozen if the settings change in the middle of a swipe.
+        CGAssociateMouseAndMouseCursorPosition(1)
         lock.withLock {
             self.mappings = newMappings
             self.keyboardMappings = newKeyboardMappings
@@ -76,6 +97,12 @@ final class ButtonMapper {
         case .otherMouseDown:
             let button = Int(event.getIntegerValueField(.mouseEventButtonNumber))
             guard let mapping = lock.withLock({ mappings[button] }) else { return event }
+            if case .strip(.swipe)? = mapping.resolvedAction(.click) {
+                swipe = SwipeState(button: button)
+                // Like a trackpad: the pointer stays put while the strip moves.
+                CGAssociateMouseAndMouseCursorPosition(0)
+                return nil
+            }
             gestureCount += 1
             let id = gestureCount
             activeGesture = ActiveGesture(id: id, mapping: mapping, start: event.location, downAt: Date())
@@ -86,6 +113,7 @@ final class ButtonMapper {
             return nil
 
         case .otherMouseDragged:
+            if swipe != nil { return handleSwipeDrag(event) }
             guard var activeGesture else { return event }
             if activeGesture.holdFired { return nil }
             // Once a direction is chosen the gesture is locked to it; only scrolling repeats,
@@ -108,7 +136,8 @@ final class ButtonMapper {
             if abs(dx) >= abs(dy) {
                 direction = dx < 0 ? .left : .right
             } else {
-                direction = dy < 0 ? .down : .up
+                // Screen coordinates grow downward, so a negative dy is the pointer moving up.
+            direction = dy < 0 ? .up : .down
             }
             let action = activeGesture.mapping.resolvedAction(direction)
             if let action { ActionRunner.run(action) }
@@ -119,6 +148,10 @@ final class ButtonMapper {
             return nil
 
         case .otherMouseUp:
+            if let state = swipe, state.button == Int(event.getIntegerValueField(.mouseEventButtonNumber)) {
+                finishSwipe(state)
+                return nil
+            }
             guard let activeGesture else { return event }
             self.activeGesture = nil
             // A direction was chosen or the hold action already ran: nothing more to do on release.
@@ -129,6 +162,65 @@ final class ButtonMapper {
         default:
             return event
         }
+    }
+
+    // MARK: - Swipe the Strip
+
+    private func handleSwipeDrag(_ event: CGEvent) -> CGEvent? {
+        guard var state = swipe else { return event }
+        // Movement comes from the mouse's own deltas, not the pointer position: the pointer stops at
+        // the edge of the screen (and is frozen during a swipe), but the deltas keep coming.
+        let ddx = CGFloat(event.getDoubleValueField(.mouseEventDeltaX))
+        let ddy = CGFloat(event.getDoubleValueField(.mouseEventDeltaY))
+        let now = CACurrentMediaTime()
+
+        if state.axis == .undecided {
+            state.totalX += ddx
+            state.totalY += ddy
+            guard hypot(state.totalX, state.totalY) >= Self.swipeLockDistance else { swipe = state; return nil }
+            if abs(state.totalY) > abs(state.totalX) {
+                state.axis = .vertical
+                // Up opens the overview, down closes it (screen y grows downward).
+                Self.send(.vertical(up: state.totalY < 0))
+            } else {
+                state.axis = .horizontal
+                state.pending = state.totalX
+                state.samples.append((now, state.totalX))
+                Self.send(.began)
+            }
+        } else if state.axis == .horizontal {
+            state.totalX += ddx
+            state.pending += ddx
+            state.samples.append((now, state.totalX))
+            state.samples.removeAll { now - $0.time > 0.1 }
+        }
+
+        if state.axis == .horizontal, now - state.lastSent >= Self.swipeSendInterval {
+            Self.send(.moved(pixels: state.pending))
+            state.pending = 0
+            state.lastSent = now
+        }
+        swipe = state
+        return nil
+    }
+
+    private func finishSwipe(_ state: SwipeState) {
+        swipe = nil
+        CGAssociateMouseAndMouseCursorPosition(1)
+        guard state.axis == .horizontal else { return }
+        if state.pending != 0 { Self.send(.moved(pixels: state.pending)) }
+        var velocity: CGFloat = 0
+        let now = CACurrentMediaTime()
+        if let first = state.samples.first, let last = state.samples.last,
+           last.time - first.time > 0.005, now - last.time < 0.08 {
+            velocity = (last.x - first.x) / CGFloat(last.time - first.time)
+        }
+        Self.send(.ended(velocity: velocity))
+    }
+
+    private static func send(_ event: MouseSwipeEvent) {
+        // Main queue, not a Task: events must arrive in the order they were sent.
+        DispatchQueue.main.async { StripController.current?.mouseSwipe(event) }
     }
 
     // MARK: - Actions

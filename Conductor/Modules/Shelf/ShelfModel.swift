@@ -47,6 +47,8 @@ final class ShelfModel: ObservableObject {
     @Published var clipboardEnabled = true
     /// The title the shell or the program running in it set, shown in the header.
     @Published var terminalTitle = ""
+    /// The folders on the Terminal tab's bookmarks bar.
+    @Published var terminalBookmarks: [TerminalBookmark] = []
 }
 
 /// How clicks change the shelf's selection, like in Finder. Pure, so it can be tested.

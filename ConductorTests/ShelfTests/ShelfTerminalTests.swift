@@ -16,4 +16,21 @@ final class ShelfTerminalTests: XCTestCase {
         XCTAssertEqual(ClipboardEntry(kind: .files, copiedAt: Date(),
                                       fileURLs: [URL(fileURLWithPath: "/a"), URL(fileURLWithPath: "/b")]).title, "a +1")
     }
+
+    func testBookmarksSurviveAConfigRoundTripAndOldFilesHaveNone() throws {
+        var config = ShelfConfig()
+        XCTAssertTrue(config.terminalBookmarks.isEmpty)
+        config.terminalBookmarks = [TerminalBookmark(name: "Code", path: "/Users/me/Code")]
+        let data = try JSONEncoder().encode(config)
+        let decoded = try JSONDecoder().decode(ShelfConfig.self, from: data)
+        XCTAssertEqual(decoded.terminalBookmarks, config.terminalBookmarks)
+        let old = try JSONDecoder().decode(ShelfConfig.self, from: Data("{\"enabled\":true}".utf8))
+        XCTAssertTrue(old.terminalBookmarks.isEmpty)
+    }
+
+    func testBookmarkNamesComeFromTheFolder() {
+        XCTAssertEqual(TerminalBookmark.defaultName(for: "/Users/me/Projects/"), "Projects")
+        XCTAssertEqual(TerminalBookmark.defaultName(for: NSHomeDirectory()), "Home")
+        XCTAssertEqual(TerminalBookmark.defaultName(for: "/"), "/")
+    }
 }

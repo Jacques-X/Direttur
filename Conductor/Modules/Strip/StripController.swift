@@ -95,7 +95,6 @@ final class StripController: WindowWatcherDelegate {
     private var activationWork: DispatchWorkItem?
     private let overview = OverviewController()
     private let thumbnails = OverviewThumbnails()
-    private var overviewDisplay: String?
 
     private var restorePlan: RestorePlan?
     /// The last layout of each display setup (see `StripSetups`), and the setup connected now.
@@ -195,8 +194,8 @@ final class StripController: WindowWatcherDelegate {
         }))
 
         overview.onSelect = { [weak self] key in self?.overviewSelected(key) }
-        overview.onReorder = { [weak self] keys in self?.overviewReordered(keys) }
-        overview.onClose = { [weak self] in self?.overviewDisplay = nil }
+        overview.onReorder = { [weak self] id, keys in self?.overviewReordered(id, keys) }
+        overview.onMove = { [weak self] key, target, index in self?.overviewMoved(key, to: target, at: index) ?? false }
 
         updateSwipe()
     }
@@ -735,7 +734,10 @@ final class StripController: WindowWatcherDelegate {
             recallPinned()
             return
         }
-        syncFocusFromSystem()
+        // One accessibility lookup serves both the focus sync and the display choice (each costs a round
+        // trip to the focused app).
+        let focused = environment.focusedWindowKey()
+        syncFocusFromSystem(focused: focused)
         // A window that isn't on any strip, on a display where the strip is switched off: say so,
         // instead of silently scrolling a strip on another display.
         if lastFocusedKey.flatMap(stripContaining) == nil,
@@ -743,20 +745,23 @@ final class StripController: WindowWatcherDelegate {
             showMessage("The strip is off on this display", "rectangle.slash")
             return
         }
-        guard let displayID = activeDisplayID(), var strip = strips[displayID] else { return }
+        guard let displayID = activeDisplayID(focused: focused), var strip = strips[displayID] else { return }
+
+        // Raising a window waits on the app, so it comes after the strip has started to slide.
+        var raiseAfter: String?
 
         switch action {
         case .focusLeft, .focusRight:
             guard let key = strip.moveFocus(by: action == .focusLeft ? -1 : 1) else { return }
             strips[displayID] = strip
             lastFocusedKey = key
-            raiseWindow(key)
+            raiseAfter = key
 
         case .jumpToFirst, .jumpToLast:
             guard let key = (action == .jumpToFirst ? strip.focusFirst() : strip.focusLast()) else { return }
             strips[displayID] = strip
             lastFocusedKey = key
-            raiseWindow(key)
+            raiseAfter = key
 
         case .moveLeft, .moveRight:
             guard strip.moveFocusedWindow(by: action == .moveLeft ? -1 : 1) else { return }
@@ -781,12 +786,13 @@ final class StripController: WindowWatcherDelegate {
             toggleFloating()
             return
 
-        case .toggleOverview, .togglePin, .recallPinned:
+        case .toggleOverview, .togglePin, .recallPinned, .swipe:
             return
         }
 
         reveal(displayID)
         render(displayID, animated: true)
+        if let raiseAfter { raiseWindow(raiseAfter) }
         persistSoon()
     }
 
@@ -1188,8 +1194,8 @@ final class StripController: WindowWatcherDelegate {
 
     // MARK: - Focus
 
-    private func syncFocusFromSystem() {
-        guard let key = environment.focusedWindowKey() else { return }
+    private func syncFocusFromSystem(focused: String?? = nil) {
+        guard let key = focused ?? environment.focusedWindowKey() else { return }
         lastFocusedKey = key
         if let hit = stripContaining(key) {
             strips[hit.id]?.focusedKey = key
@@ -1198,8 +1204,8 @@ final class StripController: WindowWatcherDelegate {
 
     /// The display keyboard actions apply to: where the focused window is, else the display under
     /// the pointer, else where the last strip window was focused (which can be out of date).
-    private func activeDisplayID() -> String? {
-        if let key = environment.focusedWindowKey(), let hit = stripContaining(key) { return hit.id }
+    private func activeDisplayID(focused: String?? = nil) -> String? {
+        if let key = focused ?? environment.focusedWindowKey(), let hit = stripContaining(key) { return hit.id }
         if let id = environment.displayID(at: environment.mouseLocation), strips[id] != nil { return id }
         if let key = lastFocusedKey, let hit = stripContaining(key) { return hit.id }
         return displayIDUnderMouse()
@@ -1380,8 +1386,10 @@ final class StripController: WindowWatcherDelegate {
 
     // MARK: - Overview
 
-    /// `onPointerDisplay`: a trackpad swipe, which (like sideways swipes and modifier-scrolling) acts on
-    /// the display under the pointer, not on wherever a window was last focused.
+    /// Opens the overview on every display that has a strip (so windows can be dragged from one ring to
+    /// another), with the keyboard on the display you are working on.
+    /// `onPointerDisplay`: a trackpad swipe, which (like sideways swipes and modifier-scrolling) means the
+    /// display under the pointer, not wherever a window was last focused.
     private func toggleOverview(onPointerDisplay: Bool = false) {
         if overview.isOpen {
             overview.close()
@@ -1389,28 +1397,31 @@ final class StripController: WindowWatcherDelegate {
         }
         syncFocusFromSystem()
         let pointerID = onPointerDisplay ? gestureDisplayID(at: environment.mouseLocation) : nil
-        guard let id = pointerID ?? activeDisplayID(), let strip = strips[id], !strip.items.isEmpty,
-              let screen = environment.screen(for: id) else { return }
+        let keyID = pointerID ?? activeDisplayID()
 
-        var items: [OverviewController.Item] = []
+        var displays: [OverviewController.Display] = []
         var targets: [(key: String, id: CGWindowID)] = []
-        for item in strip.items {
-            guard let window = tracked[item.key]?.window else { continue }
-            let size = window.frame?.size ?? CGSize(width: 1600, height: 1000)
-            items.append(OverviewController.Item(
-                key: item.key,
-                title: window.title.isEmpty ? item.title : window.title,
-                aspect: size.width / max(1, size.height),
-                icon: NSRunningApplication(processIdentifier: window.pid)?.icon))
-            if let number = OverviewThumbnails.windowNumber(forKey: item.key) {
-                targets.append((item.key, number))
+        for (id, strip) in strips.sorted(by: { $0.key < $1.key }) {
+            guard isEnabled(display: id), let screen = environment.screen(for: id) else { continue }
+            var items: [OverviewController.Item] = []
+            for item in strip.items {
+                guard let window = tracked[item.key]?.window else { continue }
+                let size = window.frame?.size ?? CGSize(width: 1600, height: 1000)
+                items.append(OverviewController.Item(
+                    key: item.key,
+                    title: window.title.isEmpty ? item.title : window.title,
+                    aspect: size.width / max(1, size.height),
+                    icon: NSRunningApplication(processIdentifier: window.pid)?.icon))
+                if let number = OverviewThumbnails.windowNumber(forKey: item.key) {
+                    targets.append((item.key, number))
+                }
             }
+            let selected = strip.focusedKey.flatMap { focused in items.firstIndex { $0.key == focused } } ?? 0
+            displays.append(OverviewController.Display(id: id, screen: screen, items: items, selected: selected))
         }
-        guard !items.isEmpty else { return }
+        guard displays.contains(where: { !$0.items.isEmpty }) else { return }
 
-        let selected = strip.focusedKey.flatMap { focused in items.firstIndex { $0.key == focused } } ?? 0
-        overviewDisplay = id
-        overview.show(on: screen, items: items, selected: selected, thumbnails: thumbnails.cache)
+        overview.show(displays: displays, keyDisplayID: keyID, thumbnails: thumbnails.cache)
         thumbnails.refresh(targets) { [weak self] key, image in self?.overview.setThumbnail(image, for: key) }
     }
 
@@ -1427,8 +1438,8 @@ final class StripController: WindowWatcherDelegate {
     }
 
     /// The user dragged windows into a new order in the overview.
-    private func overviewReordered(_ keys: [String]) {
-        guard let id = overviewDisplay, var strip = strips[id] else { return }
+    private func overviewReordered(_ id: String, _ keys: [String]) {
+        guard var strip = strips[id] else { return }
         let byKey = Dictionary(strip.items.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         var items = keys.compactMap { byKey[$0] }
         // Windows that appeared while the overview was open keep their place at the end.
@@ -1438,6 +1449,28 @@ final class StripController: WindowWatcherDelegate {
         reveal(id)
         render(id, animated: false)
         persistSoon()
+    }
+
+    /// A window was dragged from one display's ring to another's: it joins that display's strip at the
+    /// dropped position. Returns false when it cannot (the strip is off there, or the window is gone).
+    private func overviewMoved(_ key: String, to target: String, at index: Int) -> Bool {
+        guard let hit = stripContaining(key), hit.id != target,
+              let item = hit.strip.items.first(where: { $0.key == key }),
+              isEnabled(display: target), geometry(target) != nil else { return false }
+        var from = hit.strip
+        from.remove(key: key)
+        strips[hit.id] = from
+        var to = strips[target] ?? Strip()
+        to.insert(item, at: index, focus: true)
+        strips[target] = to
+        tracked[key]?.appliedSize = nil
+        lastFocusedKey = key
+        for id in [hit.id, target] {
+            reveal(id)
+            render(id, animated: true)
+        }
+        persistSoon()
+        return true
     }
 
     // MARK: - Scroll modifier and swipe
@@ -1479,7 +1512,7 @@ final class StripController: WindowWatcherDelegate {
         swipe.start()
     }
 
-    private func handleSwipe(_ event: SwipeEvent) {
+    private func handleSwipe(_ event: SwipeEvent, fromMouse: Bool = false) {
         // Swipes come from the trackpad directly, not through the event tap, so check the pause here.
         guard isRunning, !EventBus.shared.isPausedNow else { return }
         let sign: CGFloat = config.swipe.invertDirection ? -1 : 1
@@ -1502,17 +1535,17 @@ final class StripController: WindowWatcherDelegate {
                 interactiveDisplay = nil
                 settle(id, velocity: 0)
             }
-            if up && config.overviewGesture { toggleOverview(onPointerDisplay: true) }
+            if up && (config.overviewGesture || fromMouse) { toggleOverview(onPointerDisplay: true) }
 
         case .began:
-            guard config.swipe.enabled else { return }
+            guard config.swipe.enabled || fromMouse else { return }
             guard let id = gestureDisplayID(at: environment.mouseLocation) else { return }
             settleWork?.cancel()
             interactiveDisplay = id
             animators[id]?.cancel()
 
         case .moved(let dx):
-            guard config.swipe.enabled else { return }
+            guard config.swipe.enabled || fromMouse else { return }
             guard let id = interactiveDisplay, var strip = strips[id], let g = geometry(id) else { return }
             // The strip follows the fingers: fingers right, content right, so the offset shrinks.
             let delta = CGFloat(dx) * g.viewport.width * CGFloat(config.swipe.sensitivity) * Self.swipeGain * sign
@@ -1526,6 +1559,25 @@ final class StripController: WindowWatcherDelegate {
             interactiveDisplay = nil
             let pixelsPerSecond = CGFloat(velocity) * g.viewport.width * CGFloat(config.swipe.sensitivity) * Self.swipeGain * sign
             settle(id, velocity: pixelsPerSecond)
+        }
+    }
+
+    /// A mouse button held and dragged (the Swipe the Strip action). The strip follows the pointer one to
+    /// one, then settles with momentum on release, exactly like a trackpad swipe. Main thread.
+    func mouseSwipe(_ event: MouseSwipeEvent) {
+        guard isRunning else { return }
+        let id = interactiveDisplay ?? gestureDisplayID(at: environment.mouseLocation)
+        // Pixels to the trackpad's 0...1 scale, so the same code handles both.
+        let scale = id.flatMap { self.geometry($0) }.map { $0.viewport.width * CGFloat(config.swipe.sensitivity) * Self.swipeGain }
+        switch event {
+        case .began: handleSwipe(.began, fromMouse: true)
+        case .moved(let pixels):
+            guard let scale else { return }
+            handleSwipe(.moved(dx: Double(pixels / scale)), fromMouse: true)
+        case .ended(let velocity):
+            guard let scale else { handleSwipe(.ended(velocity: 0), fromMouse: true); return }
+            handleSwipe(.ended(velocity: Double(velocity / scale)), fromMouse: true)
+        case .vertical(let up): handleSwipe(.vertical(up: up), fromMouse: true)
         }
     }
 
@@ -1766,4 +1818,12 @@ final class StripController: WindowWatcherDelegate {
     private func saveNow() {
         persistence.saveNow(snapshot())
     }
+}
+
+/// What a held and dragged mouse button tells the strip (pixels and pixels per second, finger direction).
+enum MouseSwipeEvent {
+    case began
+    case moved(pixels: CGFloat)
+    case ended(velocity: CGFloat)
+    case vertical(up: Bool)
 }

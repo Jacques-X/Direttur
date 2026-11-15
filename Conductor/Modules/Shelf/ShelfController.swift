@@ -69,6 +69,7 @@ final class ShelfController {
         guard config.enabled, !isRunning else { return }
         isRunning = true
         model.terminalEnabled = config.terminalEnabled
+        model.terminalBookmarks = config.terminalBookmarks
         terminal.onTitleChange = { [weak self] title in self?.model.terminalTitle = title }
         screenshots.onScreenshot = { [weak self] url in self?.screenshotTaken(url) }
         clipboardObserver = clipboard.$entries
@@ -146,6 +147,7 @@ final class ShelfController {
         }
         store.applyRetention(config.retention, atLaunch: false)
         model.terminalEnabled = config.terminalEnabled
+        model.terminalBookmarks = config.terminalBookmarks
         if !config.terminalEnabled {
             if model.mode == .terminal { setMode(.files) }
             if lastMode == .terminal { lastMode = .files }
@@ -370,6 +372,49 @@ final class ShelfController {
             self?.focusTerminal()
         }
         return true
+    }
+
+    // MARK: - Terminal bookmarks
+
+    /// A click on a bookmark: the shell goes to that folder.
+    func openBookmark(_ bookmark: TerminalBookmark) {
+        switch terminal.changeDirectory(to: bookmark.path) {
+        case .changed: focusTerminal()
+        case .busy: Toast.shared.show("A program is running in the terminal", symbol: "terminal")
+        case .missing: Toast.shared.show("\(bookmark.name) is no longer there", symbol: "questionmark.folder")
+        }
+    }
+
+    /// The + button: saves the folder the shell is in.
+    func bookmarkCurrentDirectory() {
+        guard let path = terminal.currentDirectory else {
+            Toast.shared.show("Couldn't tell which folder the terminal is in", symbol: "questionmark.folder")
+            return
+        }
+        addBookmark(path: path)
+    }
+
+    func addBookmark(path: String) {
+        let standard = (path as NSString).standardizingPath
+        let prefs = PreferencesStore.shared
+        guard !prefs.config.shelf.terminalBookmarks.contains(where: { $0.path == standard }) else {
+            Toast.shared.show("Already saved", symbol: "bookmark")
+            return
+        }
+        prefs.config.shelf.terminalBookmarks.append(
+            TerminalBookmark(name: TerminalBookmark.defaultName(for: standard), path: standard))
+        prefs.persist()
+        Toast.shared.show("Saved \(TerminalBookmark.defaultName(for: standard))", symbol: "bookmark.fill")
+    }
+
+    func removeBookmark(_ bookmark: TerminalBookmark) {
+        let prefs = PreferencesStore.shared
+        prefs.config.shelf.terminalBookmarks.removeAll { $0.id == bookmark.id }
+        prefs.persist()
+    }
+
+    func revealBookmark(_ bookmark: TerminalBookmark) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: bookmark.path)])
     }
 
     /// The restart button on the Terminal tab.

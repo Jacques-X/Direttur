@@ -20,7 +20,9 @@ enum ShelfLayout {
 
     /// The Terminal tab needs a wider, taller tray than the files.
     static let terminalTrayWidth: CGFloat = 780
-    static let terminalAreaHeight: CGFloat = 360
+    /// Includes the bookmarks bar (`terminalBarHeight`) above the terminal.
+    static let terminalBarHeight: CGFloat = 30
+    static let terminalAreaHeight: CGFloat = 360 + terminalBarHeight
 
     /// The tray for the Terminal tab: as wide as fits (up to `terminalTrayWidth`), hanging from the top edge.
     static func terminalTrayFrame(tab: CGRect, screenFrame: CGRect, headerInset: CGFloat = 0) -> CGRect {

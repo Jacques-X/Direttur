@@ -88,6 +88,33 @@ struct ShelfSettingsView: View {
             Toggle("Show a Terminal tab next to Files", isOn: binding(\.terminalEnabled))
             Hint("A shell in the tray. It keeps running while the shelf is closed, so you come back to the same session. It stays open while you type; click anywhere outside it to close the shelf. Dragging something to the notch always opens Files. Drop files on the open terminal to type their paths; drop a folder to cd into it.")
         }
+        Section("Terminal Bookmarks") {
+            ForEach($prefs.config.shelf.terminalBookmarks) { $bookmark in
+                HStack {
+                    TextField("Name", text: $bookmark.name, onCommit: { prefs.persist() })
+                        .frame(maxWidth: 160)
+                    Text((bookmark.path as NSString).abbreviatingWithTildeInPath)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.head)
+                    Spacer()
+                    Button(role: .destructive) {
+                        prefs.config.shelf.terminalBookmarks.removeAll { $0.id == bookmark.id }
+                        prefs.persist()
+                    } label: { Image(systemName: "minus.circle") }
+                    .buttonStyle(.borderless)
+                    .help("Remove this bookmark")
+                }
+            }
+            Button("Add Folder…") {
+                let panel = NSOpenPanel()
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = false
+                panel.allowsMultipleSelection = true
+                guard panel.runModal() == .OK else { return }
+                for url in panel.urls { ShelfController.current?.addBookmark(path: url.path) }
+            }
+            Hint("The bar above the terminal. Click a folder to cd there; click the bookmark button on the bar to save the folder the terminal is in. Right-click a folder on the bar to remove it. Nothing happens while a program is running in the terminal.")
+        }
         Section("Clipboard and Screenshots") {
             Toggle("Show a Clipboard tab with what I copied", isOn: binding(\.clipboardHistory))
             if prefs.config.shelf.clipboardHistory {

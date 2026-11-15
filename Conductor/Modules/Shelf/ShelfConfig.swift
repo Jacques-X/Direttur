@@ -17,6 +17,22 @@ enum ShelfRetention: String, Codable, CaseIterable {
     }
 }
 
+/// A folder saved on the Terminal tab's bookmarks bar. Clicking it runs `cd` there.
+struct TerminalBookmark: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var name: String
+    /// Absolute path of the folder.
+    var path: String
+
+    /// The name the bar shows for a folder: its own name, or "Home" for the home folder.
+    static func defaultName(for path: String) -> String {
+        let standard = (path as NSString).standardizingPath
+        if standard == NSHomeDirectory() { return "Home" }
+        let last = (standard as NSString).lastPathComponent
+        return last.isEmpty ? standard : last
+    }
+}
+
 /// Settings for the shelf. The items themselves are not settings; they live in `ShelfStore`.
 struct ShelfConfig: Codable, Equatable {
     var enabled: Bool = false
@@ -43,6 +59,8 @@ struct ShelfConfig: Codable, Equatable {
     var clipboardHistoryLimit: Int = 50
     /// New screenshots are added to the shelf as soon as macOS saves them.
     var screenshotsToShelf: Bool = true
+    /// Folders saved on the Terminal tab's bookmarks bar.
+    var terminalBookmarks: [TerminalBookmark] = []
 
     /// No shortcut by default; the tray still opens from the notch tab and the menu bar.
     static let defaultShortcut: KeySpec? = nil
@@ -65,6 +83,7 @@ struct ShelfConfig: Codable, Equatable {
         case clipboardHistory = "clipboard_history"
         case clipboardHistoryLimit = "clipboard_history_limit"
         case screenshotsToShelf = "screenshots_to_shelf"
+        case terminalBookmarks = "terminal_bookmarks"
     }
 
     init() {}
@@ -91,6 +110,7 @@ struct ShelfConfig: Codable, Equatable {
         clipboardHistory = try c.decodeIfPresent(Bool.self, forKey: .clipboardHistory) ?? true
         clipboardHistoryLimit = try c.decodeIfPresent(Int.self, forKey: .clipboardHistoryLimit) ?? 50
         screenshotsToShelf = try c.decodeIfPresent(Bool.self, forKey: .screenshotsToShelf) ?? true
+        terminalBookmarks = try c.decodeIfPresent([TerminalBookmark].self, forKey: .terminalBookmarks) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -109,5 +129,6 @@ struct ShelfConfig: Codable, Equatable {
         try c.encode(clipboardHistory, forKey: .clipboardHistory)
         try c.encode(clipboardHistoryLimit, forKey: .clipboardHistoryLimit)
         try c.encode(screenshotsToShelf, forKey: .screenshotsToShelf)
+        try c.encode(terminalBookmarks, forKey: .terminalBookmarks)
     }
 }

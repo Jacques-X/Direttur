@@ -17,6 +17,8 @@ enum StripAction: String, Codable, CaseIterable {
     case toggleOverview = "toggle_overview"
     case togglePin = "toggle_pin"
     case recallPinned = "recall_pinned"
+    /// Only for a mouse button: hold it and drag, and the strip follows like a three-finger swipe.
+    case swipe = "swipe"
 
     var displayName: String {
         switch self {
@@ -33,6 +35,7 @@ enum StripAction: String, Codable, CaseIterable {
         case .toggleOverview: return "Window Overview"
         case .togglePin: return "Pin Window to Side"
         case .recallPinned: return "Show Pinned Window"
+        case .swipe: return "Swipe the Strip (hold and drag)"
         }
     }
 }

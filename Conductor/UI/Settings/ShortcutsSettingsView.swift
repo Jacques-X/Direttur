@@ -167,6 +167,9 @@ struct ShortcutsSettingsView: View {
         }
     }
 
+    /// Listens for a mouse button for "Add Strip Swipe Gestures".
+    @StateObject private var swipeRecorder = MouseButtonRecorder()
+
     var body: some View {
         let conflicts = conflictingIDs
         return Form {
@@ -230,10 +233,25 @@ struct ShortcutsSettingsView: View {
                         prefs.config.strip.shortcuts = StripShortcut.suggested
                         prefs.persist()
                     }
+                    Button(swipeRecorder.isRecordingForNewMapping ? "Press a mouse button…" : "Add Strip Swipe Gestures…") {
+                        if swipeRecorder.isRecordingForNewMapping {
+                            swipeRecorder.cancel()
+                        } else {
+                            swipeRecorder.startForNewMapping { input in
+                                if case .mouseButton(let number) = input {
+                                    addStripSwipes(button: number)
+                                } else {
+                                    Toast.shared.show("That was a key. Press a mouse button.", symbol: "computermouse")
+                                }
+                            }
+                        }
+                    }
                 }
+                Hint("Strip swipe: press the mouse button you want, then hold it and drag. The strip follows your hand and settles with momentum, like the three-finger trackpad swipe; up opens the window overview. The button's normal click is not passed on to other apps.")
             }
         }
         .formStyle(.grouped)
+        .onDisappear { swipeRecorder.cancel() }
         .sheet(item: $editing) { binding in
             InputBindingEditor(initial: binding, configuration: prefs.config) { result in save(result) }
         }
@@ -356,6 +374,24 @@ struct ShortcutsSettingsView: View {
         }
     }
 
+    /// Hold `button` and drag: the strip follows like a three-finger swipe; up opens the overview.
+    private func addStripSwipes(button: Int) {
+        update { list in
+            // One swipe replaces any strip actions already on this button, and whatever held its Click slot:
+            // a button has one action per gesture, and the first one in the list wins, so an older click
+            // action would otherwise keep the swipe switched off without saying so.
+            list.removeAll { binding in
+                guard case .gesture(.mouseButton(let b), let direction, _) = binding.trigger, b == button else { return false }
+                if case .strip = binding.action { return true }
+                return direction == .click
+            }
+            list.append(InputBinding(id: "strip-swipe-\(button)",
+                                     trigger: .gesture(.mouseButton(button), .click, dragThresholdPx: 24),
+                                     action: .strip(.swipe)))
+        }
+        Toast.shared.show("Button \(button): hold and drag to swipe the strip", symbol: "computermouse")
+    }
+
     private func save(_ result: InputBinding) {
         update { list in
             if let index = list.firstIndex(where: { $0.id == result.id }) { list[index] = result }
@@ -467,7 +503,10 @@ struct InputBindingEditor: View {
         switch trigger {
         case .key: return .key(key)
         case .sequence: return .sequence(sequence, windowMs: windowMs)
-        case .mouse: return .gesture(.mouseButton(button), direction, dragThresholdPx: dragThreshold)
+        case .mouse:
+            // Swipe the Strip only starts from a button's Click slot (ButtonMapper checks .click on button down).
+            let gesture = actionKind == .strip && stripAction == .swipe ? GestureDirection.click : direction
+            return .gesture(.mouseButton(button), gesture, dragThresholdPx: dragThreshold)
         }
     }
 
@@ -534,6 +573,24 @@ struct InputBindingEditor: View {
 
                 GroupBox("When") {
                     VStack(alignment: .leading, spacing: 12) {
+                        Button(buttonRecorder.isRecordingForNewMapping
+                               ? "Press a key or a mouse button…" : "Record a Key or Mouse Button") {
+                            if buttonRecorder.isRecordingForNewMapping {
+                                buttonRecorder.cancel()
+                            } else {
+                                buttonRecorder.startForNewMapping { input in
+                                    switch input {
+                                    case .mouseButton(let number):
+                                        trigger = .mouse
+                                        button = number
+                                    case .keyCombo(let combo):
+                                        guard let name = KeyCodes.name(for: combo.keyCode) else { return }
+                                        trigger = .key
+                                        key = KeySpec(key: name, modifiers: combo.flags.modifierStrings)
+                                    }
+                                }
+                            }
+                        }
                         Picker("Trigger", selection: $trigger) {
                             ForEach(TriggerKind.allCases) { Text($0.title).tag($0) }
                         }
@@ -573,6 +630,7 @@ struct InputBindingEditor: View {
         switch trigger {
         case .key:
             KeySpecEditor(title: "Key", spec: $key)
+            Hint("The recorder here only hears keyboard keys. For a mouse button, use Record a Key or Mouse Button above, or choose \"A mouse button\" as the trigger.")
         case .sequence:
             ForEach(Array(sequence.indices), id: \.self) { index in
                 HStack {
@@ -638,7 +696,10 @@ struct InputBindingEditor: View {
             }
         case .strip:
             Picker("Strip action", selection: $stripAction) {
-                ForEach(StripAction.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                ForEach(StripAction.allCases.filter { $0 != .swipe || trigger == .mouse }, id: \.self) { Text($0.displayName).tag($0) }
+            }
+            if stripAction == .swipe {
+                Hint("Hold the button and drag: left and right slide the strip with your hand, with momentum when you let go; up opens the window overview, down closes it. It always uses the button's Click gesture. The button's normal click is not passed on to other apps.")
             }
         case .system:
             Picker("System action", selection: $systemAction) {
