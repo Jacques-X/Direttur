@@ -173,6 +173,12 @@ extension InputBinding {
 // action types:  remap, keystroke, tap_hold (tap, hold, threshold_ms), window, strip, system (action),
 //                pause, toggle_shelf
 
+/// A key written inline in a trigger or action (`"key": …, "modifiers": […]`); modifiers may be left out.
+private func readInlineKeySpec<K: CodingKey>(_ c: KeyedDecodingContainer<K>, key: K, modifiers: K) throws -> KeySpec {
+    KeySpec(key: try c.decode(String.self, forKey: key),
+            modifiers: try c.decodeIfPresent([String].self, forKey: modifiers) ?? [])
+}
+
 extension BindingTrigger: Codable {
     private enum Keys: String, CodingKey {
         case type, key, modifiers, keys, button, direction
@@ -185,7 +191,7 @@ extension BindingTrigger: Codable {
         let type = try c.decode(String.self, forKey: .type)
         switch type {
         case "key":
-            self = .key(try Self.readSpec(c))
+            self = .key(try readInlineKeySpec(c, key: .key, modifiers: .modifiers))
         case "sequence":
             let keys = try c.decode([KeySpec].self, forKey: .keys)
             let windowMs = try c.decodeIfPresent(Int.self, forKey: .windowMs) ?? 750
@@ -195,7 +201,7 @@ extension BindingTrigger: Codable {
             if let button = try c.decodeIfPresent(Int.self, forKey: .button) {
                 source = .mouseButton(button)
             } else {
-                source = .key(try Self.readSpec(c))
+                source = .key(try readInlineKeySpec(c, key: .key, modifiers: .modifiers))
             }
             let direction = try c.decodeIfPresent(GestureDirection.self, forKey: .direction) ?? .click
             let threshold = try c.decodeIfPresent(Double.self, forKey: .dragThresholdPx) ?? 24
@@ -204,12 +210,6 @@ extension BindingTrigger: Codable {
             throw DecodingError.dataCorruptedError(forKey: .type, in: c,
                                                    debugDescription: "Unknown trigger type \(type)")
         }
-    }
-
-    private static func readSpec(_ c: KeyedDecodingContainer<Keys>) throws -> KeySpec {
-        let key = try c.decode(String.self, forKey: .key)
-        let modifiers = try c.decodeIfPresent([String].self, forKey: .modifiers) ?? []
-        return KeySpec(key: key, modifiers: modifiers)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -249,9 +249,9 @@ extension BindingAction: Codable {
         let type = try c.decode(String.self, forKey: .type)
         switch type {
         case "remap":
-            self = .remap(try Self.readSpec(c))
+            self = .remap(try readInlineKeySpec(c, key: .key, modifiers: .modifiers))
         case "keystroke":
-            self = .keystroke(try Self.readSpec(c))
+            self = .keystroke(try readInlineKeySpec(c, key: .key, modifiers: .modifiers))
         case "tap_hold":
             let tap = try c.decode(KeySpec.self, forKey: .tap)
             let hold = try c.decode(KeySpec.self, forKey: .hold)
@@ -273,12 +273,6 @@ extension BindingAction: Codable {
             throw DecodingError.dataCorruptedError(forKey: .type, in: c,
                                                    debugDescription: "Unknown action type \(type)")
         }
-    }
-
-    private static func readSpec(_ c: KeyedDecodingContainer<Keys>) throws -> KeySpec {
-        let key = try c.decode(String.self, forKey: .key)
-        let modifiers = try c.decodeIfPresent([String].self, forKey: .modifiers) ?? []
-        return KeySpec(key: key, modifiers: modifiers)
     }
 
     func encode(to encoder: Encoder) throws {
