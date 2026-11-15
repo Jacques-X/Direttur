@@ -136,12 +136,8 @@ final class SystemStripEnvironment: StripEnvironment {
     }
 
     func focusedWindowKey(pid: pid_t) -> String? {
-        let app = AXUIElementCreateApplication(pid)
-        var ref: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &ref) == .success,
-              let value = ref, CFGetTypeID(value) == AXUIElementGetTypeID()
-        else { return nil }
-        return WindowMover.shared.windowIdentifier(of: value as! AXUIElement)
+        guard let window = AXUIElementCreateApplication(pid).focusedWindow else { return nil }
+        return WindowMover.shared.windowIdentifier(of: window)
     }
 
     func screen(for displayID: String) -> NSScreen? {

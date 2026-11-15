@@ -167,20 +167,13 @@ final class QuitOnClose {
 
     /// The app's windows that Accessibility can see on this Space, minimised ones included.
     private static func windows(of axApp: AXUIElement) -> [AXUIElement] {
-        var ref: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &ref) == .success,
-              let list = ref as? [AXUIElement] else { return [] }
-        return list.filter(isWindow)
+        (axApp.windows ?? []).filter(isWindow)
     }
 
     /// A standard window or dialog that still exists. Palettes, popovers and other floating panels
     /// don't keep an app open; a closed window no longer answers at all.
     private static func isWindow(_ element: AXUIElement) -> Bool {
-        var subrole: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole) == .success else {
-            return false
-        }
-        let value = subrole as? String
-        return value == kAXStandardWindowSubrole || value == kAXDialogSubrole
+        let subrole = element.string(kAXSubroleAttribute)
+        return subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole
     }
 }

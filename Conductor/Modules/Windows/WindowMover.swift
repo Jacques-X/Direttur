@@ -15,26 +15,16 @@ final class WindowMover: ObservableObject {
 
     func focusedWindow() -> AXUIElement? {
         guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        var windowRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &windowRef) == .success,
-              let windowRef,
-              CFGetTypeID(windowRef) == AXUIElementGetTypeID()
-        else { return nil }
-        return (windowRef as! AXUIElement)
+        return AXUIElementCreateApplication(app.processIdentifier).focusedWindow
     }
 
     // MARK: - Frame get/set (AX coordinate space)
 
     /// Returns the window frame in AX coordinates (top-left origin).
     func getFrame(of window: AXUIElement) -> CGRect? {
-        var posRef: CFTypeRef?
-        var sizeRef: CFTypeRef?
         guard
-            AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &posRef) == .success,
-            AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeRef) == .success,
-            let posRef,
-            let sizeRef,
+            let posRef = window.attribute(kAXPositionAttribute),
+            let sizeRef = window.attribute(kAXSizeAttribute),
             CFGetTypeID(posRef) == AXValueGetTypeID(),
             CFGetTypeID(sizeRef) == AXValueGetTypeID()
         else { return nil }
@@ -111,16 +101,35 @@ final class WindowMover: ObservableObject {
         // Fallback: PID + title composite
         var pid: pid_t = 0
         AXUIElementGetPid(window, &pid)
-        var titleRef: CFTypeRef?
-        let title: String
-        if AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &titleRef) == .success,
-           let t = titleRef as? String {
-            title = t
-        } else {
-            // Last resort: CFHash (unstable, but keeps things working)
-            return "hash:\(CFHash(window))"
-        }
+        // Last resort: CFHash (unstable, but keeps things working)
+        guard let title = window.string(kAXTitleAttribute) else { return "hash:\(CFHash(window))" }
         return "pid:\(pid)/\(title)"
+    }
+}
+
+// MARK: - Reading attributes
+
+extension AXUIElement {
+    /// The value of an Accessibility attribute, or nil when the element doesn't answer.
+    func attribute(_ name: String) -> CFTypeRef? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(self, name as CFString, &ref) == .success else { return nil }
+        return ref
+    }
+
+    func string(_ name: String) -> String? { attribute(name) as? String }
+
+    func bool(_ name: String) -> Bool? { attribute(name) as? Bool }
+
+    /// An application element's windows, or nil when the app doesn't answer.
+    var windows: [AXUIElement]? { attribute(kAXWindowsAttribute) as? [AXUIElement] }
+
+    /// An application element's focused window.
+    var focusedWindow: AXUIElement? {
+        guard let value = attribute(kAXFocusedWindowAttribute),
+              CFGetTypeID(value) == AXUIElementGetTypeID()
+        else { return nil }
+        return (value as! AXUIElement)
     }
 }
 

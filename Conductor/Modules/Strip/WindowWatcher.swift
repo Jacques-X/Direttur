@@ -119,12 +119,8 @@ final class WindowWatcher {
         }
 
         var result: [ManagedWindow] = []
-        var ref: CFTypeRef?
-        if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &ref) == .success,
-           let list = ref as? [AXUIElement] {
-            for element in list {
-                if let window = register(element) { result.append(window) }
-            }
+        for element in axApp.windows ?? [] {
+            if let window = register(element) { result.append(window) }
         }
         return result
     }
@@ -177,12 +173,8 @@ final class WindowWatcher {
 
     /// For app-level notifications the element is the application; ask it for its focused window.
     private func focusedKey(ofApp element: AXUIElement) -> String? {
-        var ref: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &ref) == .success,
-              let value = ref,
-              CFGetTypeID(value) == AXUIElementGetTypeID()
-        else { return nil }
-        return knownKey(for: value as! AXUIElement)
+        guard let window = element.focusedWindow else { return nil }
+        return knownKey(for: window)
     }
 
     private func handle(element: AXUIElement, notification: String) {

@@ -63,10 +63,7 @@ enum WindowRescue {
         var moved = 0
         for app in NSWorkspace.shared.runningApplications
         where app.activationPolicy == .regular && app.processIdentifier != ownPID && !app.isTerminated {
-            let axApp = AXUIElementCreateApplication(app.processIdentifier)
-            var ref: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &ref) == .success,
-                  let list = ref as? [AXUIElement] else { continue }
+            guard let list = AXUIElementCreateApplication(app.processIdentifier).windows else { continue }
             for element in list {
                 guard let window = AXManagedWindow(element: element),
                       window.isStandardWindow,

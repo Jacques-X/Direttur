@@ -39,29 +39,17 @@ final class AXManagedWindow: ManagedWindow {
 
     // MARK: - Attributes
 
-    private func string(_ attribute: String) -> String? {
-        var ref: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &ref) == .success else { return nil }
-        return ref as? String
-    }
-
-    private func bool(_ attribute: String) -> Bool? {
-        var ref: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &ref) == .success else { return nil }
-        return ref as? Bool
-    }
-
-    var title: String { string(kAXTitleAttribute) ?? "" }
+    var title: String { element.string(kAXTitleAttribute) ?? "" }
 
     var frame: CGRect? { mover.getFrame(of: element) }
 
     /// A normal document window that is on screen (not minimized, not full screen).
     var isStandardWindow: Bool {
-        guard string(kAXRoleAttribute) == kAXWindowRole,
-              string(kAXSubroleAttribute) == kAXStandardWindowSubrole
+        guard element.string(kAXRoleAttribute) == kAXWindowRole,
+              element.string(kAXSubroleAttribute) == kAXStandardWindowSubrole
         else { return false }
-        if bool(kAXMinimizedAttribute) == true { return false }
-        if bool("AXFullScreen") == true { return false }
+        if element.bool(kAXMinimizedAttribute) == true { return false }
+        if element.bool("AXFullScreen") == true { return false }
         return true
     }
 
