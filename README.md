@@ -527,7 +527,8 @@ Merge saves `Merged.pdf` next to the first file (images become pages). *Copy Tex
 images and PDFs instead of saving a file. Converted and merged files also go on the shelf, next to their
 source if it is there (**Shelf › Drag to Convert**, `convert.add_results_to_shelf`).
 
-**On the shelf.** Click an item to select it, ⌘-click to add or remove, Shift-click for a range. Right-click
+**On the shelf.** Click an item to select it, ⌘-click to add or remove, Shift-click for a range, or drag a box from empty space
+to select everything it touches (hold ⌘ or Shift to add to the selection). Right-click
 for **Convert ▸** and **Actions ▸** (Merge into PDF when several are selected, Copy Text, Compress…), which
 work on the selection. The results appear right after their source and are selected. Images that have
 no original file are copied to Downloads first, and converted there.

@@ -31,6 +31,22 @@ final class ShelfSelectionTests: XCTestCase {
         XCTAssertEqual(backward.selection, Set(ids[0...1]))
     }
 
+    func testABoxSelectsWhatItTouches() {
+        let result = ShelfSelection.box(touching: [ids[3], ids[1]], base: [], anchor: ids[0], order: ids)
+        XCTAssertEqual(result.selection, [ids[1], ids[3]])
+        XCTAssertEqual(result.anchor, ids[1], "The leftmost touched item becomes the anchor")
+    }
+
+    func testABoxWithCommandOrShiftAddsToTheSelection() {
+        let result = ShelfSelection.box(touching: [ids[4]], base: [ids[0]], anchor: ids[0], order: ids)
+        XCTAssertEqual(result.selection, [ids[0], ids[4]])
+    }
+
+    func testAnEmptyBoxKeepsTheAnchor() {
+        let result = ShelfSelection.box(touching: [], base: [], anchor: ids[2], order: ids)
+        XCTAssertEqual(result, .init(selection: [], anchor: ids[2]))
+    }
+
     func testShiftClickWithoutAStartSelectsOne() {
         let result = ShelfSelection.click(ids[4], command: false, shift: true, selection: [], anchor: nil, order: ids)
         XCTAssertEqual(result.selection, [ids[4]])

@@ -16,6 +16,12 @@ struct ShelfView: View {
     let controller: ShelfController
 
     @Namespace private var tabIndicator
+    /// The selection box being dragged over the Files tab, in the item strip's coordinates.
+    @State private var selectionBox: CGRect?
+    /// What the box adds to (the selection when ⌘ or Shift was held as it began).
+    @State private var selectionBoxBase: Set<UUID> = []
+    /// Where each item sits in the item strip, for hit-testing the selection box.
+    @State private var itemFrames: [UUID: CGRect] = [:]
 
     private var isTray: Bool { model.phase == .tray }
 
@@ -305,6 +311,38 @@ struct ShelfView: View {
         )
     }
 
+    // MARK: Selection box
+
+    private static let stripSpace = "shelfItemStrip"
+
+    private var selectionBoxGesture: some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.stripSpace))
+            .onChanged { value in
+                if selectionBox == nil { selectionBoxBase = controller.selectionBoxBase }
+                let box = CGRect(x: min(value.startLocation.x, value.location.x),
+                                 y: min(value.startLocation.y, value.location.y),
+                                 width: abs(value.location.x - value.startLocation.x),
+                                 height: abs(value.location.y - value.startLocation.y))
+                selectionBox = box
+                let hit = Set(itemFrames.filter { $0.value.intersects(box) }.map(\.key))
+                controller.selectInBox(hit, base: selectionBoxBase)
+            }
+            .onEnded { _ in selectionBox = nil }
+    }
+
+    @ViewBuilder
+    private var selectionBoxView: some View {
+        if let box = selectionBox {
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(Brand.accent.opacity(0.18))
+                .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .strokeBorder(Brand.accent.opacity(0.8), lineWidth: 1))
+                .frame(width: box.width, height: box.height)
+                .offset(x: box.minX, y: box.minY)
+                .allowsHitTesting(false)
+        }
+    }
+
     private var itemArea: some View {
         ZStack {
             if store.items.isEmpty {
@@ -321,6 +359,10 @@ struct ShelfView: View {
                         ForEach(store.items) { item in
                             ShelfItemView(item: item, store: store, controller: controller,
                                           isSelected: model.selection.contains(item.id))
+                                .background(GeometryReader { proxy in
+                                    Color.clear.preference(key: ShelfItemFramesKey.self,
+                                                           value: [item.id: proxy.frame(in: .named(Self.stripSpace))])
+                                })
                                 .transition(Self.itemTransition)
                         }
                     }
@@ -328,12 +370,17 @@ struct ShelfView: View {
                     .padding(.vertical, 4)
                     // As wide as the tray, so empty space next to the items can be clicked.
                     .frame(minWidth: max(0, model.trayWidth - 64), alignment: .leading)
-                    // Behind the items: a click on empty space clears the selection, a click on an
-                    // item still reaches the item.
+                    // Behind the items: a click on empty space clears the selection, a drag from empty
+                    // space draws a selection box (⌘ or Shift adds to the selection), and a click or
+                    // drag on an item still reaches the item.
                     .background(
                         Color.white.opacity(0.001)
                             .onTapGesture { controller.clearSelection() }
+                            .gesture(selectionBoxGesture)
                     )
+                    .overlay(alignment: .topLeading) { selectionBoxView }
+                    .coordinateSpace(name: Self.stripSpace)
+                    .onPreferenceChange(ShelfItemFramesKey.self) { itemFrames = $0 }
                     .animation(Motion.resize, value: store.items.map(\.id))
                 }
                 .transition(.opacity)
@@ -595,5 +642,13 @@ struct ClipboardEntryView: View {
         case .files: return entry.fileURLs.map(\.path).joined(separator: "\n")
         case .image: return "Image · click to copy"
         }
+    }
+}
+
+/// Where each shelf item sits, gathered for the selection box.
+private struct ShelfItemFramesKey: PreferenceKey {
+    static let defaultValue: [UUID: CGRect] = [:]
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
     }
 }

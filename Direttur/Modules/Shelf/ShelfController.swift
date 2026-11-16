@@ -816,6 +816,20 @@ final class ShelfController {
         model.selectionAnchor = result.anchor
     }
 
+    /// A box being dragged over the items (ShelfView): select what it touches.
+    func selectInBox(_ hit: Set<UUID>, base: Set<UUID>) {
+        let result = ShelfSelection.box(touching: hit, base: base, anchor: model.selectionAnchor,
+                                        order: store.items.map(\.id))
+        if result.selection != model.selection { model.selection = result.selection }
+        model.selectionAnchor = result.anchor
+    }
+
+    /// What a selection box adds to: the current selection while ⌘ or Shift is held, else nothing.
+    var selectionBoxBase: Set<UUID> {
+        let flags = NSEvent.modifierFlags
+        return flags.contains(.command) || flags.contains(.shift) ? model.selection : []
+    }
+
     var selectionCount: Int { model.selection.count }
 
     /// Removes the item, or every selected item when it is part of the selection.

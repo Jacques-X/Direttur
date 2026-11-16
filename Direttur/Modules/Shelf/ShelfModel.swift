@@ -72,5 +72,12 @@ enum ShelfSelection {
         }
         return Result(selection: [id], anchor: id)
     }
+
+    /// A box dragged across the items, like on the desktop: everything it touches is selected,
+    /// added to `base` (the selection when ⌘ or Shift was held as the drag began, otherwise empty).
+    /// The first touched item becomes the anchor, so a Shift-click afterwards extends from there.
+    static func box(touching hit: Set<UUID>, base: Set<UUID>, anchor: UUID?, order: [UUID]) -> Result {
+        Result(selection: base.union(hit), anchor: order.first { hit.contains($0) } ?? anchor)
+    }
 }
 
