@@ -1,16 +1,34 @@
-# Conductor — README for LLMs and other agents
+# Direttur — README for LLMs and other agents
+
+![Direttur](docs/banner.png)
 
 Read this first. It is a map of the project and the rules for working in it, followed by the user guide, the design
 notes and history, and the 12 Nov 2026 audit. This is the only documentation file: `SETUP.md`, `build.md` and
 `AUDIT.md` were merged into it (originals in `_to_delete/docs-merged-into-readme/`, and in git history up to the last commit).
 
+## XTools and the rename (16 Nov 2026, not yet built)
+
+Direttur (Maltese for “conductor”) was called **Conductor**. It is one of the XTools apps (Spazju, Direttur,
+Folja, Librerija) and takes its look from the shared package `../XToolsKit` (accent, type, spacing, KeyCaps,
+StatusPill, Callout, Hint, EmptyRow, RowMenu, hoverHighlight, SymbolTile). Edit those there, not here.
+
+- Bundle ID `com.conductor.Conductor` → `com.jacquesx.Direttur`; module, target and folder `Conductor` → `Direttur`.
+- On first launch `DiretturApp.init` moves `~/.config/conductor` → `~/.config/direttur` and
+  `~/Library/Application Support/Conductor` → `.../Direttur`, and copies the old UserDefaults across
+  (`XToolsKit.LegacyMigration`).
+- `direttur://` links are the new scheme; `conductor://` links still work.
+- macOS ties Accessibility and Input Monitoring permission to the bundle ID, so the new app asks for both again,
+  once. Remove the old Conductor entries from System Settings › Privacy & Security, and the old login item.
+- Regenerate the project after pulling: `xcodegen generate` (the old `Conductor.xcodeproj` is in `../_to_delete`).
+- Icons, the menu bar icon and the DMG background come from `../XToolsKit/scripts/make_assets.py --install`.
+
 ## What it is
 
 A native macOS menu-bar app (Swift, SwiftUI + AppKit, macOS 13+, `LSUIElement`, no Dock icon) that replaces
 Karabiner-Elements, Rectangle and Mac Mouse Fix, and adds a scrolling window **strip**, a top-of-screen **shelf**
-(files, clipboard, terminal), **Drag to Convert**, **Grab Text** (OCR) and `conductor://` links.
+(files, clipboard, terminal), **Drag to Convert**, **Grab Text** (OCR) and `direttur://` links.
 Userspace only: one `CGEventTap`, the Accessibility API, no drivers. Not sandboxed, not for the App Store.
-Config is one JSON file, `~/.config/conductor/config.json` (watched; edits apply on save).
+Config is one JSON file, `~/.config/direttur/config.json` (watched; edits apply on save).
 
 ## Status and trust
 
@@ -33,7 +51,7 @@ entry under *Design notes and history* below. Do not claim something works that 
 xcodegen generate                      # only when files are added/removed or project.yml changes
 ./scripts/install.sh                   # Release build -> /Applications, quits and relaunches the app
 CONFIGURATION=Debug ./scripts/install.sh
-xcodebuild test -project Conductor.xcodeproj -scheme Conductor -destination 'platform=macOS' -skipPackagePluginValidation
+xcodebuild test -project Direttur.xcodeproj -scheme Direttur -destination 'platform=macOS' -skipPackagePluginValidation
 ./scripts/make-dmg.sh                  # distribution packaging (see the user guide below)
 ```
 
@@ -43,14 +61,14 @@ xcodebuild test -project Conductor.xcodeproj -scheme Conductor -destination 'pla
 - Swift language mode 5.9, `SWIFT_STRICT_CONCURRENCY = targeted`, deployment target macOS 13 (avoid newer-only
   APIs such as `MainActor.assumeIsolated` without an availability check).
 - The app needs **Accessibility** and **Input Monitoring** (Screen Recording only for overview previews / Grab Text).
-- Logs: unified log, subsystem `com.conductor.Conductor` (categories input, windows, strip, config, migration,
-  links). Most messages are info level, so use `log show --info --last 5m --predicate 'subsystem == "com.conductor.Conductor"'`.
+- Logs: unified log, subsystem `com.jacquesx.Direttur` (categories input, windows, strip, config, migration,
+  links). Most messages are info level, so use `log show --info --last 5m --predicate 'subsystem == "com.jacquesx.Direttur"'`.
 
 ## Architecture
 
 ```
-Conductor/
-  App/        AppDelegate (wiring), LinkRouter (conductor:// links)
+Direttur/
+  App/        AppDelegate (wiring), LinkRouter (direttur:// links)
   Core/       EventBus, Bindings, ConfigModel, PreferencesStore, KeyCodes, ActionRunner, SystemActions,
               PermissionsManager, LinkCommand, InputThread
   Modules/
@@ -64,7 +82,7 @@ Conductor/
     Convert/  ConvertController/Ring/Formats, FileConverter, ImageEditor, MergeWindow, TextGrabber (OCR)
   Migration/  Karabiner / Rectangle / Mac Mouse Fix importers
   UI/         Settings (Shortcuts, Input options, Strip, Shelf, General), MenuBar, Onboarding, Components
-ConductorTests/ one folder per module (Core, Keyboard, Mouse, Strip, Shelf, Windows, Convert)
+DiretturTests/ one folder per module (Core, Keyboard, Mouse, Strip, Shelf, Windows, Convert)
 scripts/        install.sh, make-dmg.sh, hid-listen.swift, event-listen.swift
 ```
 
@@ -76,7 +94,7 @@ scripts/        install.sh, make-dmg.sh, hid-listen.swift, event-listen.swift
 - **Consumers** (`EventConsumer.handle`) run **on the input thread**, in order: keyboard, mouse, windows, strip,
   shelf. Return `nil` to swallow the event. **Never touch AppKit or Accessibility there**: hand work to the main
   thread (`ActionRunner.run` does this for window/strip/pause/shelf/grab-text actions).
-- Events Conductor injects carry `EventBus.syntheticMarkerField = 1` and are skipped.
+- Events Direttur injects carry `EventBus.syntheticMarkerField = 1` and are skipped.
 - Pausing (manual, or auto for apps in `general.auto_pause_bundle_ids`) bypasses all modules; the pause shortcut
   still works; while paused with no pause key the tap is disabled. Recording a shortcut sets
   `beginInputRecording()` so keys pass through.
@@ -93,7 +111,7 @@ scripts/        install.sh, make-dmg.sh, hid-listen.swift, event-listen.swift
   plus **action** (`remap`, `keystroke`, `tap_hold`, `window`, `strip`, `system`, `pause`, `toggle_shelf`,
   `grab_text`), with `enabled`, `apps`, `label`. In `config.json` they live in the top-level `bindings` array.
 - The modules still read **per-module fields** (`windows.shortcuts`, `strip.shortcuts`, `mouse.gesture_mappings`,
-  keyboard profile…). `ConductorConfig.bindings` is a projection of those; assigning it calls `applyBindings`,
+  keyboard profile…). `DiretturConfig.bindings` is a projection of those; assigning it calls `applyBindings`,
   which rebuilds the module fields. Bindings no module can run, or switched off, go to `disabledBindings`.
   If you add an action or trigger, update both directions in `Bindings.swift`.
 - Mouse buttons use **CGEvent numbering**: 0 left, 1 right, 2 middle, 3 and 4 the side buttons (HID "Button 4/5").
@@ -106,9 +124,9 @@ scripts/        install.sh, make-dmg.sh, hid-listen.swift, event-listen.swift
   ```
 - Config changes: add a `CodingKeys` entry and a `decodeIfPresent` default so old files still load; bump the
   version only when a migration is needed (`PreferencesStore.decode`, `ConfigMigrationTests`). Saves validate
-  (`ConductorConfig.validate`) and keep `config.json.backup`.
-- Other persisted state: `~/.config/conductor/strip-state.json` (layout per display setup),
-  `strip-running` (crash rescue marker), `~/Library/Application Support/Conductor/Shelf/` (`shelf.json`, images).
+  (`DiretturConfig.validate`) and keep `config.json.backup`.
+- Other persisted state: `~/.config/direttur/strip-state.json` (layout per display setup),
+  `strip-running` (crash rescue marker), `~/Library/Application Support/Direttur/Shelf/` (`shelf.json`, images).
 
 ### Feature notes worth knowing
 
@@ -121,7 +139,7 @@ scripts/        install.sh, make-dmg.sh, hid-listen.swift, event-listen.swift
   closing). Terminal bookmarks: `ShelfTerminal.changeDirectory(to:)` sends Control-U + `cd '<path>'`, refuses
   while a foreground program owns the tty (`proc_bsdinfo.e_tpgid != pbi_pgid`), and reads the shell's cwd with
   `proc_pidinfo`. Bookmarks are `shelf.terminal_bookmarks` (`name`, `path`).
-- **Links**: `conductor://window|strip|system/<action>`, `pause`, `shelf/...`, `convert`, `merge`, `settings/...`,
+- **Links**: `direttur://window|strip|system/<action>`, `pause`, `shelf/...`, `convert`, `merge`, `settings/...`,
   `module/<name>/on|off|toggle`. Links that change settings or send input ask first unless allowed in config.
 - **Shortcut editor** (`UI/Settings/ShortcutsSettingsView.swift`): *Record a Key or Mouse Button* sets the trigger
   type from what is pressed; the key recorder alone hears keyboard keys only.
@@ -131,7 +149,7 @@ scripts/        install.sh, make-dmg.sh, hid-listen.swift, event-listen.swift
 The user's mouse (IWM 5000, Bluetooth) reports its side buttons as ordinary mouse buttons 3 and 4, plus a
 constant tilt-wheel report. If a button "does nothing" check, in order:
 
-1. Is Conductor running with input processing active (menu bar icon, no error/Retry)? Permissions granted and not stale?
+1. Is Direttur running with input processing active (menu bar icon, no error/Retry)? Permissions granted and not stale?
 2. Is the **Mouse** module on, and is there a gesture binding for that button in `config.json` (`bindings`)?
 3. `swift scripts/event-listen.swift` shows what macOS delivers to apps (`otherMouseDown button number N`);
    `swift scripts/hid-listen.swift [name]` shows raw HID usages per device. Terminal needs Input Monitoring.
@@ -141,11 +159,11 @@ constant tilt-wheel report. If a button "does nothing" check, in order:
 
 - Prefer editing in place and keeping modules pure where they already are (`StripLayout`, `StripModel`,
   `SwipeTracker`, `OverviewLayout`, `ShelfLayout`, `SnapCycle` are unit-tested without UI).
-- Add or update a test with every behaviour change (`ConductorTests/<Module>Tests`); say if you could not run it.
+- Add or update a test with every behaviour change (`DiretturTests/<Module>Tests`); say if you could not run it.
 - Keep this file in line with the code: the *User guide* section describes current behaviour; *Design notes and
   history* is append-only (dated entries).
-- No shell commands from links or bindings: Conductor deliberately cannot run commands from a button.
-- Do not edit the generated `Conductor.xcodeproj` by hand; edit `project.yml` and regenerate.
+- No shell commands from links or bindings: Direttur deliberately cannot run commands from a button.
+- Do not edit the generated `Direttur.xcodeproj` by hand; edit `project.yml` and regenerate.
 - `_to_delete/` (holds the original `SETUP.md`, `build.md`, `AUDIT.md` in `docs-merged-into-readme/`) and `build.log` are local leftovers and ignored by git; `.build/` holds backups and DerivedData.
 - The last full commit before this work was "Step 9: docs and project settings"; later changes are uncommitted
   unless you see otherwise in `git status`.
@@ -182,20 +200,20 @@ constant tilt-wheel report. If a button "does nothing" check, in order:
 brew install xcodegen
 
 # 2. Clone / navigate to the project root
-cd Conductor
+cd Direttur
 
 # 3. Generate the Xcode project
 xcodegen generate
 
 # 4. Open in Xcode
-open Conductor.xcodeproj
+open Direttur.xcodeproj
 ```
 
 The first build downloads SwiftTerm. Xcode asks you to trust its build plugin once ("Trust & Enable").
 From the command line, pass `-skipPackagePluginValidation` instead:
 
 ```bash
-xcodebuild test -project Conductor.xcodeproj -scheme Conductor -destination 'platform=macOS' -skipPackagePluginValidation
+xcodebuild test -project Direttur.xcodeproj -scheme Direttur -destination 'platform=macOS' -skipPackagePluginValidation
 ```
 
 ### In Xcode
@@ -203,7 +221,7 @@ xcodebuild test -project Conductor.xcodeproj -scheme Conductor -destination 'pla
 1. The signing team is set in `project.yml` (`DEVELOPMENT_TEAM`), so `xcodegen generate` keeps it.
    Change it there if you use a different Apple Developer account. Leave it set: an empty team means
    ad-hoc signing, and macOS then forgets the Accessibility and Input Monitoring grants on every build.
-2. Change the **Bundle Identifier** if desired (default: `com.conductor.Conductor`)
+2. Change the **Bundle Identifier** if desired (default: `com.jacquesx.Direttur`)
 3. Build & Run (⌘R). Run the tests with ⌘U.
 
 ### Install in Applications
@@ -215,29 +233,29 @@ the local app from `/Applications`, run:
 ./scripts/install.sh
 ```
 
-It builds the optimised Release configuration, since Conductor sits in the path of every
+It builds the optimised Release configuration, since Direttur sits in the path of every
 keystroke and scroll. Use `CONFIGURATION=Debug ./scripts/install.sh` for a debug build.
 
-On first launch, Conductor will show the onboarding screen asking for two permissions:
+On first launch, Direttur will show the onboarding screen asking for two permissions:
 - **Accessibility** — to move and resize windows
 - **Input Monitoring** — to intercept keyboard and mouse events
 
 Both must be granted in **System Settings → Privacy & Security**.
 If a changed Input Monitoring grant is not reflected immediately, use
-**Relaunch Conductor** on the setup screen or under **Settings → General**.
+**Relaunch Direttur** on the setup screen or under **Settings → General**.
 
 ### Config file
 
 After first launch, the config is written to:
 ```
-~/.config/conductor/config.json
+~/.config/direttur/config.json
 ```
 
 You can edit this file directly in any text editor (**Settings → General → Open** jumps to it).
-Conductor watches it and applies your edits as soon as you save. **Validate and Reload** does the
+Direttur watches it and applies your edits as soon as you save. **Validate and Reload** does the
 same by hand.
 
-Conductor validates settings before applying them. Invalid files are left untouched
+Direttur validates settings before applying them. Invalid files are left untouched
 and settings errors appear in the app. The previous valid configuration is kept in
 `config.json.backup`. **Restore Backup** preserves the current file under a unique
 `config-before-restore-….json` name before restoring it. **Export…** saves a separate
@@ -251,7 +269,7 @@ registration errors and required approval appear under General.
 
 Rule editors validate keys and show overlaps with mouse and window shortcuts. Mouse input
 reassignment asks before replacing an existing mapping. Recording a shortcut
-temporarily bypasses Conductor's remaps.
+temporarily bypasses Direttur's remaps.
 
 ### Shortcuts
 
@@ -296,20 +314,20 @@ Each binding has a trigger and an action:
 - `apps` limits a `remap` to those bundle ids (`com.example.*` works); empty means everywhere.
 - A binding with `"enabled": false` is kept but does nothing.
 
-Older files are read as before and written in the new shape the next time Conductor saves. There are
+Older files are read as before and written in the new shape the next time Direttur saves. There are
 no keyboard profiles any more: a file that has several keeps only the active one when it is saved.
 
 ### Pausing
 
-**Pause Conductor** (the pause button in the menu header, or a shortcut you set; there is none by default) lets every key, click, scroll and trackpad swipe
+**Pause Direttur** (the pause button in the menu header, or a shortcut you set; there is none by default) lets every key, click, scroll and trackpad swipe
 through untouched until you resume. Tap-hold keys that are held down are released first, so nothing
 gets stuck. The menu bar icon gets a slash while paused, and a brief message confirms a pause or resume.
-While paused (and with no pause shortcut to listen for), Conductor stops intercepting input altogether. Change or clear the shortcut under
+While paused (and with no pause shortcut to listen for), Direttur stops intercepting input altogether. Change or clear the shortcut under
 **Settings → General → Pause**, or as a `pause` action in **Shortcuts** (a `pause` binding in the config file; none means no shortcut).
 The shortcut keeps working while paused.
 
 **Pausing for an app.** Apps listed under **Settings → General → Pause While These Apps Are in Front**
-(`general.auto_pause_bundle_ids`) pause Conductor whenever they are the active app, and it picks up again
+(`general.auto_pause_bundle_ids`) pause Direttur whenever they are the active app, and it picks up again
 when you switch away. DaVinci Resolve is on the list by default, because its timeline uses Option-scroll
 and ⌘[ / ⌘]. Resuming by hand doesn't override an app on the list; pausing by hand outlasts it.
 
@@ -386,11 +404,11 @@ finger count in System Settings → Trackpad → More Gestures; the Strip tab wa
 Swipe uses a private Apple framework and turns itself off with a message if a macOS update breaks it.
 
 **Pinning.** *Pin window* (⌃⌘P) takes the focused window off the strip without moving or resizing it.
-Conductor raises it again whenever you move around the strip, so it tries to stay on top while you scroll.
+Direttur raises it again whenever you move around the strip, so it tries to stay on top while you scroll.
 macOS keeps the active app's windows above every other app's and lets no other app override that, so
 once the strip lands on another app's window, the pinned window usually ends up behind it.
 *Show pinned window* (⌃⌘⇧P, or **Show Pinned** in the menu) brings it properly to the front; press it
-again to go back to the strip window you were on. With several pinned windows it brings up the newest. You can drag and resize a pinned window freely. Press the shortcut again or close it to unpin. Pins are not remembered after quitting Conductor.
+again to go back to the strip window you were on. With several pinned windows it brings up the newest. You can drag and resize a pinned window freely. Press the shortcut again or close it to unpin. Pins are not remembered after quitting Direttur.
 
 #### Window overview (circular)
 
@@ -408,23 +426,23 @@ were working on, and sideways swipes turn the ring under the pointer.
 - Reorder: drag a window around the ring and drop it (⌘← / ⌘→ moves the selected window).
 - Close: swipe down, press Esc, or click the background.
 - macOS also uses a three-finger swipe up for Mission Control and apps cannot cancel it. Turn it off in
-  System Settings → Trackpad → More Gestures (or switch Conductor to four fingers).
-- Previews need the Screen Recording permission (the first open asks for it; relaunch Conductor after
+  System Settings → Trackpad → More Gestures (or switch Direttur to four fingers).
+- Previews need the Screen Recording permission (the first open asks for it; relaunch Direttur after
   allowing). Without it, app icons are shown instead. Previews of windows scrolled off-screen may fall
   back to the icon on some macOS versions.
 
-**Saved state.** The layout (order, widths, heights) is saved to `~/.config/conductor/strip-state.json`
+**Saved state.** The layout (order, widths, heights) is saved to `~/.config/direttur/strip-state.json`
 and restored as your apps reopen. Windows that have not reopened yet keep their place in the saved
 layout for two minutes, even if you rearrange the strip in the meantime. Windows scrolled out of view
 are parked in a bottom corner of their display with a single pixel showing, choosing the corner that
-doesn't reach onto another display; turning the strip off or quitting Conductor brings them back.
+doesn't reach onto another display; turning the strip off or quitting Direttur brings them back.
 
 **Several displays.** Each display has its own strip, and a display that is plugged in gets an (empty)
 strip straight away. A window peeking in from the edge is parked instead when more of it would land on the
 neighbouring display than on its own. Swiping or Option-scrolling over a display with no strip windows
 does nothing. The layout is remembered per display setup ("laptop only", "laptop + external"…), so
 undocking and docking again puts every window back on its display, in order, at its width.
-If Conductor crashes or is force-quit while the strip is on, the next launch brings any stranded windows
+If Direttur crashes or is force-quit while the strip is on, the next launch brings any stranded windows
 back onto the main display. **Gather Off-Screen Windows** in the menu does the same at any time (it
 leaves the strip's own parked windows alone).
 
@@ -476,16 +494,16 @@ Settings and Close. The tray is always wide enough to keep everything clear of t
 **What is stored.** Files and folders are never copied: the shelf keeps a reference, follows the original
 if you move or rename it, and greys the item out if it has gone. Links and text are kept on the shelf (text
 is capped at 100 KB). An image with no original file, such as one dragged from a browser, is saved once as a
-PNG in `~/Library/Application Support/Conductor/Shelf/Content`. The list lives in `shelf.json` next to it.
-Items are kept for one day by default; choose *until Conductor quits* or *until I remove them* instead.
+PNG in `~/Library/Application Support/Direttur/Shelf/Content`. The list lives in `shelf.json` next to it.
+Items are kept for one day by default; choose *until Direttur quits* or *until I remove them* instead.
 
 **Settings.** The triggers (hovering is on by default for new setups), the shortcut, the Terminal and
 Clipboard tabs, screenshots, Drag to Convert, which displays the shelf appears on, how long items are kept,
 whether an item leaves the shelf after you drag it out, and whether a small tab with the item count stays
 at the top of the screen while the shelf has items.
 
-Pausing Conductor switches the shelf's triggers off; what is already on the shelf stays. The shelf needs no
-extra permissions, but macOS may ask for access the first time Conductor previews a file in Documents,
+Pausing Direttur switches the shelf's triggers off; what is already on the shelf stays. The shelf needs no
+extra permissions, but macOS may ask for access the first time Direttur previews a file in Documents,
 Desktop or Downloads.
 
 ### Drag to Convert
@@ -523,7 +541,7 @@ under **Settings → Shelf → Drag to Convert** (`convert` in the config file).
 
 ### Look
 
-On macOS 26, when built with Xcode 26, Conductor's own surfaces are Liquid Glass: the shelf (dark glass;
+On macOS 26, when built with Xcode 26, Direttur's own surfaces are Liquid Glass: the shelf (dark glass;
 it stays black on a display with a hardware notch, so it still blends into the notch), toasts (a glass
 capsule), the convert ring (a glass disc with translucent slices), the snap preview while dragging a
 window (accent-tinted glass) and the settings sidebar (a floating glass panel). The menu bar popover and
@@ -543,23 +561,23 @@ happens on this Mac.
 
 ### Links
 
-Other apps and scripts can run Conductor's actions with `conductor://` links: Terminal
-(`open "conductor://window/left-half"`), Raycast, Alfred, a Stream Deck, the Shortcuts app's *Open URL*,
+Other apps and scripts can run Direttur's actions with `direttur://` links: Terminal
+(`open "direttur://window/left-half"`), Raycast, Alfred, a Stream Deck, the Shortcuts app's *Open URL*,
 or a link in a note. **Copy Link** on a row in Shortcuts gives you the link for that action.
 
 | Link | Does |
 |---|---|
-| `conductor://window/<action>` | Any window action: `left-half`, `maximize`, `center`, `next-display`… |
-| `conductor://strip/<action>` | Any strip action: `overview`, `focus-left`, `move-right`, `pin`… |
-| `conductor://system/<action>` | `mission-control`, `next-space`, `show-desktop`… |
-| `conductor://pause`, `resume`, `toggle-pause` | Pause or resume Conductor |
-| `conductor://shelf/toggle`, `open`, `close` | The shelf |
-| `conductor://shelf/add?text=…` / `?url=…` / `?file=/path` | Put something on the shelf (repeat `file=`) |
-| `conductor://grab-text` | Grab Text |
-| `conductor://convert?to=png&file=/path` | Convert files (repeat `file=`) |
-| `conductor://merge?file=/a.pdf&file=/b.png` | Merge into a PDF |
-| `conductor://settings`, `settings/<pane>` | Open Settings (`general`, `input`, `shortcuts`, `keyboard`, `mouse`, `windows`, `strip`, `shelf`) |
-| `conductor://module/<name>/on`, `off`, `toggle` | `input` (keyboard, mouse and windows together), `keyboard`, `windows`, `strip`, `shelf`, `mouse`, `convert` |
+| `direttur://window/<action>` | Any window action: `left-half`, `maximize`, `center`, `next-display`… |
+| `direttur://strip/<action>` | Any strip action: `overview`, `focus-left`, `move-right`, `pin`… |
+| `direttur://system/<action>` | `mission-control`, `next-space`, `show-desktop`… |
+| `direttur://pause`, `resume`, `toggle-pause` | Pause or resume Direttur |
+| `direttur://shelf/toggle`, `open`, `close` | The shelf |
+| `direttur://shelf/add?text=…` / `?url=…` / `?file=/path` | Put something on the shelf (repeat `file=`) |
+| `direttur://grab-text` | Grab Text |
+| `direttur://convert?to=png&file=/path` | Convert files (repeat `file=`) |
+| `direttur://merge?file=/a.pdf&file=/b.png` | Merge into a PDF |
+| `direttur://settings`, `settings/<pane>` | Open Settings (`general`, `input`, `shortcuts`, `keyboard`, `mouse`, `windows`, `strip`, `shelf`) |
+| `direttur://module/<name>/on`, `off`, `toggle` | `input` (keyboard, mouse and windows together), `keyboard`, `windows`, `strip`, `shelf`, `mouse`, `convert` |
 
 Links that add, convert or merge files ask first, naming the files, unless **General › Links › Let links
 add, convert and merge files without asking** is on. No link can run commands. Switch links off
@@ -578,16 +596,16 @@ without asking** is on (`links_may_change_settings` in `config.json`).
 - **Display ids** are now the system display UUID. Saved layouts and disabled-display lists are migrated
   on first launch; identical monitors no longer share an id.
 - **Caps Lock** rules are applied by mapping Caps Lock to F18 with `hidutil` at launch (removed on quit).
-  If Conductor crashes, Caps Lock stays remapped until the next launch or a restart.
+  If Direttur crashes, Caps Lock stays remapped until the next launch or a restart.
 - **Spaces**: only windows on the current Space are adopted on rescan.
 
 ### Menu bar and settings window
 
-Click the menu bar icon for the popover. At the top is Conductor's status with a pause button. Below
+Click the menu bar icon for the popover. At the top is Direttur's status with a pause button. Below
 that are three tiles in a row: Input (Keyboard, Mouse and Windows together), Strip and Shelf. Click a tile to turn
 it on or off, or click the small sliders icon on it to open its settings. Then come Pause, Clean Keyboard and
 Gather Off-Screen Windows, with Settings and Quit at the bottom. A banner appears at the top when
-permissions are missing, input processing has stopped, or Conductor is paused (by you, or because an
+permissions are missing, input processing has stopped, or Direttur is paused (by you, or because an
 app on the auto-pause list is in front). Right-click the icon for
 a shorter menu.
 
@@ -595,32 +613,32 @@ Settings has a sidebar: **General** at the top, then the Input, Strip and Shelf 
 to jump between panes. Each module pane has an on/off switch in its header; Input's switches Keyboard,
 Mouse and Windows together, and each of the three has its own switch on the Input pane's Options page. Settings for a module dim while it is
 off. The sidebar footer shows the same status as the menu and has its own pause button. Shortcuts are
-drawn as key caps. Conductor's own
+drawn as key caps. Direttur's own
 window floats above other windows while it is open.
 
 When you add or move UI files, run `xcodegen generate` again so Xcode picks them up.
 
 ### Keeping it light
 
-Every event Conductor intercepts passes through it before the app gets it, so the busy streams are only
+Every event Direttur intercepts passes through it before the app gets it, so the busy streams are only
 requested when a setting uses them: window drags only for *Snap windows when dragged to screen edges*,
 side-button drags only when a mouse button has an action, scrolling only for smooth scrolling, scroll
 direction or the strip's Option-scroll. The shelf's hover check does nothing away from the top of the
 screen, and background timers (clipboard, permissions) let macOS batch their wake-ups.
 
 If you only use a trackpad, switching off **Mouse → Smooth scrolling** keeps scroll events away from
-Conductor. If you don't use the strip overview, switching off its swipe-up gesture stops Conductor
+Direttur. If you don't use the strip overview, switching off its swipe-up gesture stops Direttur
 reading the trackpad while the strip is on.
 
 ### Logs
 
-Conductor logs to the unified log. In Console.app, filter by subsystem `com.conductor.Conductor`
+Direttur logs to the unified log. In Console.app, filter by subsystem `com.jacquesx.Direttur`
 (categories: input, windows, strip, config, migration, links), or run
-`log stream --predicate 'subsystem == "com.conductor.Conductor"'`.
+`log stream --predicate 'subsystem == "com.jacquesx.Direttur"'`.
 
 ### Importing from existing tools
 
-On first run (after granting permissions), Conductor automatically detects and offers to import from:
+On first run (after granting permissions), Direttur automatically detects and offers to import from:
 - `~/.config/karabiner/karabiner.json`
 - `~/Library/Application Support/Rectangle/RectangleConfig.json`
 - `~/Library/Application Support/MacMouseFix/config.plist` (button actions become click actions on
@@ -633,9 +651,9 @@ On first run (after granting permissions), Conductor automatically detects and o
 
 # 2. Export with Developer ID signing (Xcode Organizer)
 #    Export to .build/Export/ so make-dmg.sh finds it automatically,
-#    or point APP_PATH at wherever you exported Conductor.app.
+#    or point APP_PATH at wherever you exported Direttur.app.
 
-# 3. Package the exported app into Conductor.dmg
+# 3. Package the exported app into Direttur.dmg
 ./scripts/make-dmg.sh
 
 # 4. Notarize + staple in one go (requires stored notarytool credentials —
@@ -683,7 +701,7 @@ full text is in git history). Addenda marked "not yet built or run" describe cha
 | UI | SwiftUI | Good enough for settings window + menu bar popover |
 | Event interception | CGEventTap | Userspace, no DriverKit approval needed |
 | Window management | AXUIElement (Accessibility API) | Only way to move/resize other apps' windows |
-| Config storage | JSON at `~/.config/conductor/config.json` | Human-readable, version-controlled easily |
+| Config storage | JSON at `~/.config/direttur/config.json` | Human-readable, version-controlled easily |
 | Launch at login | ServiceManagement (SMAppService) | Modern macOS 13+ API, no helper bundle needed |
 | Build system | Xcode (no SPM app target) | Entitlements, code signing, notarization are simpler |
 | Distribution | Developer ID + notarization | Direct download, no App Store constraints |
@@ -698,7 +716,7 @@ All three tools' core functionality (`CGEventTap`, `AXUIElement`, DriverKit) is 
 
 ### 4. Entitlements & Permissions
 
-#### Conductor.entitlements
+#### Direttur.entitlements
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" ...>
@@ -822,7 +840,7 @@ SMAppService.mainApp.status        // .enabled, .requiresApproval, .notFound, .n
 
 ---
 
-### Addendum: Strip module (`Conductor/Modules/Strip/`)
+### Addendum: Strip module (`Direttur/Modules/Strip/`)
 
 Added after the original plan. `StripController` owns one ordered strip per display and moves real
 windows (via Accessibility) to match; `StripModule` is the event-bus consumer for its hotkeys, modifier-scroll
@@ -850,7 +868,7 @@ call, so a hung app cannot stall the main thread for the ~6 s default.
 **Strip controller.** `StripController` gets windows from a `WindowSource` (`WindowWatcher` in the app)
 and displays/focus from a `StripEnvironment` (`SystemStripEnvironment`), and keeps one `Tracked` record
 per window. `StripControllerTests` drives it with fake windows and a fake display. `WindowRescue` keeps
-`~/.config/conductor/strip-running` while the strip runs and gathers stranded windows at the next launch
+`~/.config/direttur/strip-running` while the strip runs and gathers stranded windows at the next launch
 if the file survived.
 
 **Other.** Smooth scrolling decays by elapsed time (`ScrollCurve.advance`) and sends gesture phases.
@@ -872,7 +890,7 @@ if the file survived.
 - [ ] Hover trigger opens after the delay and closes when the pointer leaves.
 - [ ] Count tab appears with items and disappears when the shelf is empty.
 - [ ] Works over a full-screen app and across Spaces; never takes focus from the app in front.
-- [ ] Pause Conductor: triggers stop, items stay. Quit and relaunch: items persist per the retention setting.
+- [ ] Pause Direttur: triggers stop, items stay. Quit and relaunch: items persist per the retention setting.
 
 ---
 
@@ -890,7 +908,7 @@ if the file survived.
 
 #### Config version 5: fewer default shortcuts
 - Only halves, quarters, Maximize and Center stay bound. Strip, pause and shelf shortcuts, the Caps Lock /
-  ⌘-tap → Escape remaps and the side mouse buttons are unbound (`ConductorConfig.slimDownShortcuts`).
+  ⌘-tap → Escape remaps and the side mouse buttons are unbound (`DiretturConfig.slimDownShortcuts`).
 - `StripShortcut.suggested` keeps the old ⌃⌘ set for "Use Suggested Shortcuts".
 
 #### Windows
@@ -901,7 +919,7 @@ if the file survived.
 #### Feedback and pausing
 - `Toast` (UI/Components): brief messages for pin, pause, strip-off displays and failed moves
   (`general.show_toasts`).
-- Auto-pause: `general.auto_pause_bundle_ids` (DaVinci Resolve by default) pauses Conductor while that app
+- Auto-pause: `general.auto_pause_bundle_ids` (DaVinci Resolve by default) pauses Direttur while that app
   is in front. Manual and automatic pause are tracked separately in `EventBus`; the menu bar icon gets a
   slash.
 
@@ -919,7 +937,7 @@ if the file survived.
 - New `shelf` keys: `terminal_enabled`, `clipboard_history`, `clipboard_history_limit`,
   `screenshots_to_shelf`; hover trigger on by default.
 
-#### Drag to Convert (`Conductor/Modules/Convert/`)
+#### Drag to Convert (`Direttur/Modules/Convert/`)
 - `ConvertController`: global monitors notice Shift (or Control) during a file drag and show
   `ConvertRingPanel` at the pointer; Shift again switches to the actions ring. Drops are received by
   `ConvertDropView`; `RingGeometry` does hit-testing.
@@ -949,10 +967,10 @@ gone: the active profile is kept.
 
 **Runtime.** The modules are unchanged. The old per-module fields stay in memory as a projection of the
 bindings, so `KeyboardModule`, `ComplexModificationEngine`, `WindowModule`, `StripModule`, `ButtonMapper`
-and the importers read and write what they always did. `ConductorConfig.bindings` reads that projection as
+and the importers read and write what they always did. `DiretturConfig.bindings` reads that projection as
 one list (`projectedBindings` plus `disabledBindings`); assigning to it calls `applyBindings`, which
 rebuilds the module fields from the enabled bindings and keeps switched-off ones, and ones no module can
-run, in `disabledBindings`. `ConductorConfig.encode` writes `bindings`; `init(from:)` applies it when the
+run, in `disabledBindings`. `DiretturConfig.encode` writes `bindings`; `init(from:)` applies it when the
 key is present. Ids carry a prefix when projected (`remap:`, `app:`, `complex:`) and `applyBindings`
 strips it, so ids do not grow on each pass.
 
@@ -1042,7 +1060,7 @@ light and dark desktops, and how the glass follows the tray's spring.
 
 ---
 
-### Plan: actions everywhere, PDF merge, OCR, converting on the shelf, `conductor://` links — 4 November 2026
+### Plan: actions everywhere, PDF merge, OCR, converting on the shelf, `direttur://` links — 4 November 2026
 
 Status: implemented 4 November 2026 (phase 2, then 1, 3 and 4), without a build. Differences from the plan:
 the keyboard-triggered mouse mappings now read back as plain key triggers (`.key`), and a key bound to
@@ -1125,7 +1143,7 @@ logic and change only what they do once a trigger fires.
 - **Copy Text** action: `FileAction.copyText` for images and PDFs (all pages), which copies instead of
   saving; also in the shelf and clipboard context menus for image items.
 - Triggers: `BindingAction.grabText` (bindable, no default shortcut), a **Grab Text** button in the menu
-  bar popover, and `conductor://grab-text` in phase 4.
+  bar popover, and `direttur://grab-text` in phase 4.
 - Settings (Shelf › Drag to Convert, renamed **Convert and Text**): `convert.ocr_languages` (empty means
   automatic), `convert.ocr_keep_line_breaks` (default on). Optional keys, no config version bump.
 - Permission: Screen Recording, which the overview already asks for. Without it, `screencapture` returns
@@ -1155,15 +1173,15 @@ generated code (`CIQRCodeGenerator`).
 **Tests.** Selection rules (click, ⌘, Shift ranges, clearing); `addFile(_:after:)` order and dedupe;
 menu contents for mixed selections.
 
-#### Phase 4 — `conductor://` links
+#### Phase 4 — `direttur://` links
 
-- **Registering.** `CFBundleURLTypes` in `project.yml` (`info.properties`): scheme `conductor`, name
-  `com.conductor.Conductor`. `AppDelegate.application(_:open:)` passes each URL to `LinkRouter`.
+- **Registering.** `CFBundleURLTypes` in `project.yml` (`info.properties`): scheme `direttur`, name
+  `com.jacquesx.Direttur`. `AppDelegate.application(_:open:)` passes each URL to `LinkRouter`.
 - **Routes** (`LinkCommand`, a pure parser, unit-tested). Action names are the raw values with `_` as
   `-`:
-  - `window/<action>`: `conductor://window/left-half`, `…/maximize`, `…/next-display`
-  - `strip/<action>`: `conductor://strip/overview`, `…/focus-left`
-  - `system/<action>`: `conductor://system/mission-control`
+  - `window/<action>`: `direttur://window/left-half`, `…/maximize`, `…/next-display`
+  - `strip/<action>`: `direttur://strip/overview`, `…/focus-left`
+  - `system/<action>`: `direttur://system/mission-control`
   - `pause`, `resume`, `toggle-pause`
   - `shelf/toggle`, `shelf/open`, `shelf/close`, `shelf/add?text=…` / `?url=…` / `?file=/path`
   - `grab-text`
@@ -1174,10 +1192,10 @@ menu contents for mixed selections.
 - **Safety.**
   - Harmless routes run straight away: window, strip, system, pause, shelf toggle, adding text or a URL,
     grab text, settings, modules.
-  - Routes that read or write files (`shelf/add?file=`, `convert`, `merge`) ask first in a Conductor
+  - Routes that read or write files (`shelf/add?file=`, `convert`, `merge`) ask first in a Direttur
     alert that names the files. Setting *Allow links to use files without asking*, off by default.
   - No route runs shell commands, now or later.
-  - Setting *Respond to conductor:// links* (on by default). Every link is logged (`Log.links`).
+  - Setting *Respond to direttur:// links* (on by default). Every link is logged (`Log.links`).
   - Unknown or malformed links show a toast and do nothing.
 - **UI.** **Copy Link** on each Shortcuts row and in the action picker; a **Links** section in the user guide
   listing every route.
@@ -1204,9 +1222,9 @@ Changed: `Bindings.swift`, `ConfigModel.swift` (`ComplexModification.action`, ne
 Strip, Shelf (⌘1–⌘4). Input (`InputSettingsView`, in `SettingsView.swift`) has two pages: Shortcuts
 (the binding list, `ShortcutsSettingsView`) and Options, one form with a `ModuleSwitchSection` per
 module followed by its settings (`KeyboardSettingsView`, `MouseSettingsView`, `WindowSettingsView`
-are now section content, not pages). `ConductorModule` lists the five switchable modules for the menu
+are now section content, not pages). `DiretturModule` lists the five switchable modules for the menu
 bar tiles and the switches; `SettingsView.Tab` is only the panes. `SettingsRouter.open(_:)`,
-`open(pane:)` and `showShortcuts(_:)` route there, so old `conductor://settings/keyboard|mouse|windows|shortcuts`
+`open(pane:)` and `showShortcuts(_:)` route there, so old `direttur://settings/keyboard|mouse|windows|shortcuts`
 links still work. Menu bar tile counts now read `bindings` instead of the old keyboard profile.
 
 **Cleanup.** Removed the old per-pane shortcut recorders (`ShortcutRowView`, Windows/Strip shortcut rows,
@@ -1231,7 +1249,7 @@ shelf, toast and convert ring and defers constraint requests made mid-pass, whic
 - `ShelfTerminal.changeDirectory(to:)` sends Control-U + `cd '<path>'` and returns `.busy` when the shell
   has a foreground program (`proc_bsdinfo.e_tpgid` differs from the shell's own group; background helpers don't count) or `.missing` when the folder is gone.
   `currentDirectory` reads the shell's cwd with `proc_pidinfo(PROC_PIDVNODEPATHINFO)`, because the shell
-  does not report it (no OSC 7 under `TERM_PROGRAM=Conductor`).
+  does not report it (no OSC 7 under `TERM_PROGRAM=Direttur`).
 - `ShelfView.bookmarksBar` above the terminal; `ShelfLayout.terminalAreaHeight` grew by
   `terminalBarHeight` (30) so the terminal keeps its size.
 - Controller: `openBookmark`, `bookmarkCurrentDirectory`, `addBookmark`, `removeBookmark`, all saving
@@ -1295,7 +1313,7 @@ check on a live build.
 - **The binding is rewritten on every load.** `PreferencesStore.decode` (lines 84–90) changes any
   ⌃⌥⌘ display-move binding to ⌃⌥⇧. It is not version-gated, so a binding you set is undone at the
   next reload.
-- **It is unbound by default.** The version 5 slim-down (`ConductorConfig.slimDownShortcuts`) removed
+- **It is unbound by default.** The version 5 slim-down (`DiretturConfig.slimDownShortcuts`) removed
   Next / Previous Display from the defaults.
 - **"Next" is not spatial.** `StripController.moveToAdjacentDisplay` and `ScreenHelper.nextScreen`
   follow `NSScreen.screens` order, so → can go to a display on the left.
@@ -1312,7 +1330,7 @@ check on a live build.
   window not adopted yet, a dialog, a pinned or floating window), `appActivated` scrolls to another
   window of that app and raises it. Opening a new Finder window from the Dock jumps to an old one,
   then back.
-- **Conductor reacts to its own raises.** After a swipe or focus shortcut activates another app,
+- **Direttur reacts to its own raises.** After a swipe or focus shortcut activates another app,
   `appActivated` runs again and can scroll back if the app hasn't updated its focused window yet.
   It does not check `ignoreFocusRevealUntil`.
 - **App-made moves count as user drags.** `touched` is set by any move or resize notification, then
@@ -1365,7 +1383,7 @@ check on a live build.
 - **Held shortcuts repeat.** `WindowModule` and `StripModule` don't ignore key auto-repeat. Holding
   Pin, Overview, Float or Maximize toggles it about 30 times a second; holding a half cycles
   through its sizes.
-- **`scripts/install.sh` kills Conductor with `pkill`.** That skips `applicationWillTerminate`, so
+- **`scripts/install.sh` kills Direttur with `pkill`.** That skips `applicationWillTerminate`, so
   parked strip windows are only recovered by `WindowRescue`, which cascades them onto the main
   display and loses their layout.
 - **Scroll direction override only works with smooth scrolling on.** `ScrollTransformer.handle`
@@ -1375,7 +1393,7 @@ check on a live build.
 #### 2.2 Correctness
 
 - **Links can change settings without asking.** Any web page can open
-  `conductor://module/keyboard/off`, `pause` or `system/paste`. Only file links ask first
+  `direttur://module/keyboard/off`, `pause` or `system/paste`. Only file links ask first
   (`LinkCommand.safety`). The full link, including `shelf/add?text=…` content, is logged as public.
 - **Key sequences erase with Backspace.** The earlier keys already reached the app, so outside a
   text field (or with modifier keys in the sequence) the Backspace does something else.
@@ -1441,7 +1459,7 @@ move focus between displays instead, this step changes.
 #### Step 3 — App activation (Dock, Cmd-Tab)
 
 - Merge the two paths into one debounced handler.
-- Ignore activations Conductor caused (record the pid and time of every internal `raise()`).
+- Ignore activations Direttur caused (record the pid and time of every internal `raise()`).
 - Never fall back to another window when the app has a focused one; drop the extra `raise()`.
 
 #### Step 4 — Drag detection

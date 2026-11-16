@@ -1,12 +1,15 @@
-name: Conductor
+name: Direttur
 options:
-  bundleIdPrefix: com.conductor
+  bundleIdPrefix: com.jacquesx
   deploymentTarget:
     macOS: "13.0"
   xcodeVersion: "16.0"
   generateEmptyDirectories: true
 
 packages:
+  # The shared XTools look: tokens, components, About panel, legacy migration.
+  XToolsKit:
+    path: ../XToolsKit
   # Terminal emulator for the shelf's Terminal tab.
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm
@@ -24,40 +27,43 @@ settings:
     CODE_SIGN_IDENTITY: "Apple Development"
 
 targets:
-  Conductor:
+  Direttur:
     type: application
     platform: macOS
-    bundleIdPrefix: com.conductor
+    bundleIdPrefix: com.jacquesx
     info:
-      path: Conductor/Resources/Info.plist
+      path: Direttur/Resources/Info.plist
       properties:
         LSUIElement: true
         LSMinimumSystemVersion: "13.0"
-        CFBundleName: Conductor
-        CFBundleDisplayName: Conductor
+        CFBundleName: Direttur
+        CFBundleDisplayName: Direttur
         CFBundleVersion: "1"
         CFBundleShortVersionString: "1.0.0"
         NSHumanReadableCopyright: ""
-        # conductor:// links (LinkRouter).
+        # direttur:// links (LinkRouter). conductor:// still works for links made before the rename.
         CFBundleURLTypes:
-          - CFBundleURLName: com.conductor.Conductor
+          - CFBundleURLName: com.jacquesx.Direttur
             CFBundleURLSchemes:
+              - direttur
               - conductor
-        NSAppleEventsUsageDescription: "Conductor needs Accessibility access to move and resize windows."
-        NSInputMonitoringUsageDescription: "Conductor needs Input Monitoring access to remap keys and mouse buttons."
+        NSAppleEventsUsageDescription: "Direttur needs Accessibility access to move and resize windows."
+        NSInputMonitoringUsageDescription: "Direttur needs Input Monitoring access to remap keys and mouse buttons."
     entitlements:
-      path: Conductor/Resources/Conductor.entitlements
+      path: Direttur/Resources/Direttur.entitlements
     sources:
-      - path: Conductor
+      - path: Direttur
         excludes:
           - Resources/Info.plist
-          - Resources/Conductor.entitlements
+          - Resources/Direttur.entitlements
           - Resources/IconSource
     settings:
       base:
-        PRODUCT_NAME: Conductor
-        INFOPLIST_FILE: Conductor/Resources/Info.plist
-        CODE_SIGN_ENTITLEMENTS: Conductor/Resources/Conductor.entitlements
+        PRODUCT_NAME: Direttur
+        PRODUCT_BUNDLE_IDENTIFIER: com.jacquesx.Direttur
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        INFOPLIST_FILE: Direttur/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Direttur/Resources/Direttur.entitlements
     dependencies:
       - sdk: Cocoa.framework
       - sdk: Carbon.framework
@@ -65,17 +71,18 @@ targets:
       - sdk: CoreGraphics.framework
       - sdk: ApplicationServices.framework
       - package: SwiftTerm
+      - package: XToolsKit
 
-  ConductorTests:
+  DiretturTests:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - ConductorTests
+      - DiretturTests
     dependencies:
-      - target: Conductor
+      - target: Direttur
     settings:
       base:
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Conductor.app/Contents/MacOS/Conductor"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Direttur.app/Contents/MacOS/Direttur"
         BUNDLE_LOADER: "$(TEST_HOST)"
         # Needed now that the project has a signing team: a signed test bundle must have an Info.plist.
         GENERATE_INFOPLIST_FILE: YES

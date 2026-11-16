@@ -1,4 +1,4 @@
-// Prints the input events macOS delivers to apps (what Conductor's event tap sees), so you can tell
+// Prints the input events macOS delivers to apps (what Direttur's event tap sees), so you can tell
 // whether a mouse button arrives as a mouse button, a key, or a media key.
 //
 //   swift scripts/event-listen.swift
@@ -23,7 +23,7 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     switch type {
     case .otherMouseDown, .otherMouseUp:
         let button = event.getIntegerValueField(.mouseEventButtonNumber)
-        print("\(name)  button number \(button)  (Conductor's number)")
+        print("\(name)  button number \(button)  (Direttur's number)")
     case .keyDown, .keyUp:
         print("\(name)  key code \(event.getIntegerValueField(.keyboardEventKeycode))")
     case .flagsChanged:
