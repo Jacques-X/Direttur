@@ -18,6 +18,10 @@ final class OverviewThumbnails: @unchecked Sendable {
 
     /// Captures the given windows and calls `deliver` on the main thread for each picture.
     func refresh(_ targets: [(key: String, id: CGWindowID)], deliver: @escaping (String, NSImage) -> Void) {
+        // Keep pictures only of windows still in a strip. Closed windows never come back (their ids
+        // aren't reused), so without this the cache grew by a few MB for every window ever shown.
+        let live = Set(targets.map(\.key))
+        cache = cache.filter { live.contains($0.key) }
         guard !targets.isEmpty else { return }
         guard CGPreflightScreenCaptureAccess() else {
             if !askedForPermission {

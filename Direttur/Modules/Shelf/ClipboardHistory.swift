@@ -51,6 +51,8 @@ final class ClipboardHistory: ObservableObject {
 
     static let maxTextLength = 100_000
     static let maxImageBytes = 20_000_000
+    /// Images are kept whole in memory, so far fewer of them than other entries.
+    static let maxImages = 10
 
     /// Pasteboard markers apps use for passwords and other things that shouldn't be kept
     /// (see nspasteboard.org).
@@ -111,6 +113,13 @@ final class ClipboardHistory: ObservableObject {
         entries.removeAll { $0.signature == entry.signature }
         entries.insert(entry, at: 0)
         if entries.count > limit { entries.removeLast(entries.count - limit) }
+        // Newest first: drop images beyond the newest few, so a day of screenshots can't pile up.
+        var images = 0
+        entries.removeAll { entry in
+            guard entry.kind == .image else { return false }
+            images += 1
+            return images > Self.maxImages
+        }
     }
 
     private func readEntry() -> ClipboardEntry? {
