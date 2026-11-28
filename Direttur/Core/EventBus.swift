@@ -138,7 +138,8 @@ final class EventBus: ObservableObject {
     private var autoPausedBy: String?
     private var autoPausePatterns: [String] = []
     private var activationObserver: NSObjectProtocol?
-    private var pauseCombo: HotkeyParser.Combo?
+    /// The shortcuts that pause and resume (from `ShortcutTable.pauseCombos`).
+    private var pauseCombos: Set<HotkeyParser.Combo> = []
     /// Which of the busy event streams the modules need (see `InputNeeds`). Main thread.
     private var needs = InputNeeds()
     private var pauseKeyUpPending: CGKeyCode?
@@ -306,7 +307,7 @@ final class EventBus: ObservableObject {
         let cleaning = KeyboardCleaningMode.shared.isActiveNow
         let (tap, enable) = stateLock.withLock { () -> (CFMachPort?, Bool) in
             let paused = pausedFlag || autoPausedBy != nil
-            return (self.tap, cleaning || !(paused && pauseCombo == nil))
+            return (self.tap, cleaning || !(paused && pauseCombos.isEmpty))
         }
         guard let tap, CGEvent.tapIsEnabled(tap: tap) != enable else { return }
         CGEvent.tapEnable(tap: tap, enable: enable)
@@ -379,10 +380,15 @@ final class EventBus: ObservableObject {
         if Thread.isMainThread { publish() } else { DispatchQueue.main.async(execute: publish) }
     }
 
-    /// The shortcut that pauses and resumes Direttur. It keeps working while paused.
-    func setPauseShortcut(_ combo: HotkeyParser.Combo?) {
-        stateLock.withLock { pauseCombo = combo }
+    /// The shortcuts that pause and resume Direttur (`ShortcutTable.pauseCombos`). They keep working while paused.
+    func setPauseCombos(_ combos: Set<HotkeyParser.Combo>) {
+        stateLock.withLock { pauseCombos = combos }
         applyTapEnabled()
+    }
+
+    /// One pause shortcut, or none.
+    func setPauseShortcut(_ combo: HotkeyParser.Combo?) {
+        setPauseCombos(combo.map { [$0] } ?? [])
     }
 
     private func suspendConsumers() {
@@ -435,7 +441,7 @@ final class EventBus: ObservableObject {
             }
             switch type {
             case .keyDown:
-                if let combo = pauseCombo, combo.matches(event: event) {
+                if !pauseCombos.isEmpty, pauseCombos.contains(HotkeyParser.Combo(event: event)) {
                     pauseKeyUpPending = keyCode
                     return (.pauseKeyDown, [])
                 }

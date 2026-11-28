@@ -74,14 +74,16 @@ secret the workflow uses the default token, which cannot read other private repo
 ```
 Direttur/
   App/        AppDelegate (wiring), LinkRouter (direttur:// links)
-  Core/       EventBus, Bindings, ConfigModel, PreferencesStore, KeyCodes, ActionRunner, SystemActions,
-              PermissionsManager, LinkCommand, InputThread
+  Core/       EventBus, Bindings, ShortcutTable + ShortcutRouter (all plain key shortcuts), ConfigModel,
+              PreferencesStore, KeyCodes, ActionRunner, SystemActions, PermissionsManager, LinkCommand, InputThread
   Modules/
     Keyboard/ KeyRemapper, ComplexModificationEngine (tap-hold, sequences), KeyboardModule, cleaning mode
     Mouse/    MouseModule, ButtonMapper (button gestures), ScrollTransformer (smooth scroll, direction)
     Windows/  WindowModule, WindowActions, WindowMover (AX), SnapCycle, QuitOnClose, snap zones
-    Strip/    StripController (~1,800 lines: layout, focus, pinning, displays, gestures, persistence),
-              StripModule, StripLayout/StripModel (pure), WindowWatcher (AXObserver), StripAnimator,
+    Strip/    StripController.swift (core: stored properties, lifecycle, adopting, rendering, actions, focus,
+              WindowWatcherDelegate) plus extensions in StripController+WindowActions (Rectangle-style shortcuts on
+              strip windows), +Pinning, +Drags (user drags/resizes), +Overview, +Gestures (scroll modifier, swipe),
+              +Displays (displays and Spaces), +Persistence; StripModule (modifier-scroll, mouse-up), StripLayout/StripModel (pure), WindowWatcher (AXObserver), StripAnimator,
               StripPersistence, StripDisplays, Swipe/ (private MultitouchSupport), Overview/ (zoomed-out strip view)
     Shelf/    ShelfController/View/Model/Store/Layout/Config, ShelfTerminal (SwiftTerm), ClipboardHistory
     Convert/  ConvertController/Ring/Formats, FileConverter, ImageEditor, MergeWindow, TextGrabber (OCR)
@@ -96,12 +98,12 @@ scripts/        install.sh, make-dmg.sh, hid-listen.swift, event-listen.swift
 - **One tap.** `EventBus` owns the only `CGEventTap` (`.cghidEventTap`, head insert, default tap). It runs on a
   dedicated `InputThread`, not the main thread. The mask is built from what the modules need
   (`EventBus.mask(for:)`; drags and scrolling are only requested when used).
-- **Consumers** (`EventConsumer.handle`) run **on the input thread**, in order: keyboard, mouse, windows, strip,
-  shelf. Return `nil` to swallow the event. **Never touch AppKit or Accessibility there**: hand work to the main
+- **Consumers** (`EventConsumer.handle`) run **on the input thread**, in order: keyboard, mouse,
+  `ShortcutRouter`, windows (drag snapping only), strip (modifier-scroll and mouse-up only). Return `nil` to swallow the event. **Never touch AppKit or Accessibility there**: hand work to the main
   thread (`ActionRunner.run` does this for window/strip/pause/shelf/grab-text actions).
 - Events Direttur injects carry `EventBus.syntheticMarkerField = 1` and are skipped.
 - Pausing (manual, or auto for apps in `general.auto_pause_bundle_ids`) bypasses all modules; the pause shortcut
-  still works; while paused with no pause key the tap is disabled. Recording a shortcut sets
+  (`ShortcutTable.pauseCombos`, checked by `EventBus` before any consumer, on the raw key) still works; while paused with no pause key the tap is disabled. Recording a shortcut sets
   `beginInputRecording()` so keys pass through.
 - Accessibility calls are bounded by a 0.5 s messaging timeout (`AXUIElementSetMessagingTimeout`). Each AX
   call to the focused app is a round trip: do not stack them before starting an animation.
@@ -115,10 +117,23 @@ scripts/        install.sh, make-dmg.sh, hid-listen.swift, event-listen.swift
 - All shortcuts are one `InputBinding` list (`Core/Bindings.swift`): **trigger** (`key`, `sequence`, `gesture`)
   plus **action** (`remap`, `keystroke`, `tap_hold`, `window`, `strip`, `system`, `pause`, `toggle_shelf`,
   `grab_text`), with `enabled`, `apps`, `label`. In `config.json` they live in the top-level `bindings` array.
-- The modules still read **per-module fields** (`windows.shortcuts`, `strip.shortcuts`, `mouse.gesture_mappings`,
-  keyboard profile…). `DiretturConfig.bindings` is a projection of those; assigning it calls `applyBindings`,
-  which rebuilds the module fields. Bindings no module can run, or switched off, go to `disabledBindings`.
-  If you add an action or trigger, update both directions in `Bindings.swift`.
+- The settings still keep **per-module fields** (`windows.shortcuts`, `strip.shortcuts`, `general.pause_shortcut`,
+  `shelf.shortcut`, `mouse.gesture_mappings`, keyboard profile…) that the settings screens, importers and tests
+  edit. `DiretturConfig.bindings` is a projection of those; assigning it calls `applyBindings`, which rebuilds the
+  module fields. Bindings no module can run, or switched off, go to `disabledBindings`. If you add an action or
+  trigger, update both directions in `Bindings.swift`.
+- **One shortcut table.** At run time, key-combo triggers whose action does not rewrite the keyboard (`window`,
+  `strip`, `system`, `keystroke`, `pause`, `toggle_shelf`, `grab_text`) do not read those fields. `ShortcutTable`
+  (`Core/ShortcutTable.swift`) compiles the enabled bindings into `[ComboKey: Entry]` (action, `apps` filter,
+  repeat policy), and `ShortcutRouter` (input thread, after the keyboard and mouse modules) looks each key-down up
+  once, swallows it, its key-up and repeats (unless the entry repeats: step-wise window actions, strip focus/move),
+  and calls `ActionRunner.run`. Pause combos are kept in `pauseCombos` for `EventBus`. A module's switch gates its
+  entries (key-triggered `system`, `keystroke` and `grab_text` follow the mouse module's, as they always did). When two
+  bindings share a combo, pause wins, then rank (system/keystroke/grab_text, window, strip, shelf), then list
+  order; the loser is in `ShortcutTable.conflicts` and the log. `AppDelegate` recompiles on every config change and
+  swaps the table into the router only when it differs. Remaps, tap-hold, key sequences and mouse-button
+  gestures stay in `KeyboardModule` / `ComplexModificationEngine` / `ButtonMapper`. The `apps` filter is honoured
+  by the table, but the per-module fields cannot store it for these actions, so today it is always empty for them.
 - Mouse buttons use **CGEvent numbering**: 0 left, 1 right, 2 middle, 3 and 4 the side buttons (HID "Button 4/5").
   A button with any gesture swallows its plain click. One action per button+direction; extras are kept switched off.
 - Example binding:
@@ -180,8 +195,8 @@ constant tilt-wheel report. If a button "does nothing" check, in order:
 | Why it is built this way, API notes, history | *Design notes and history* below |
 | Known problems and the fix plan | *Audit › Status* (what is still open), then the 12 Nov findings |
 | Config schema and bindings JSON | *User guide › Shortcuts*, `Core/Bindings.swift` (header comment), `Core/ConfigModel.swift` |
-| Event pipeline | `Core/EventBus.swift`, `Modules/Mouse/ButtonMapper.swift` |
-| Strip | `Modules/Strip/StripController.swift` and the pure files beside it |
+| Event pipeline | `Core/EventBus.swift`, `Core/ShortcutTable.swift`, `Core/ShortcutRouter.swift`, `Modules/Mouse/ButtonMapper.swift` |
+| Strip | `Modules/Strip/StripController.swift` (+ `StripController+*.swift` extensions) and the pure files beside it |
 
 ---
 
@@ -1523,6 +1538,35 @@ items and drag them to Finder and to a text field; ⌘-click, Shift-click, doubl
 menu; drag an unselected item while others are selected; the remove-after-drag setting. Shortcuts: open the
 Shortcuts app, find Direttur, run Grab Text, Convert Files and Merge into PDF; try the Spotlight phrases.
 
+### Addendum: StripController split, one shortcut table — 28 November 2026 (not yet built or run)
+
+Two restructurings with no intended change in behaviour. Neither was built or run: no Xcode here.
+
+**StripController split.** `StripController.swift` keeps the stored properties, init, status, lifecycle, helpers,
+adopting, rendering, actions, focus and the `WindowWatcherDelegate` methods. Seven extensions took the rest:
+`+WindowActions` (Rectangle-style shortcuts on strip windows), `+Pinning`, `+Drags`, `+Overview`, `+Gestures`
+(scroll modifier and swipe, with `MouseSwipeEvent`), `+Displays` (displays and Spaces) and `+Persistence`. The code
+was moved by line range, not retyped. Members used from another file lost `private` (stored properties, `Tracked`,
+`Ejected`, and the methods called across files); members used in only one file stay private. `private(set)` on
+`config` and `isRunning` stays, since only the main file writes them. There are no `@objc` methods or selectors.
+
+**One shortcut table.** `Core/ShortcutTable.swift` compiles enabled bindings with a plain key trigger and a
+non-keyboard-rewriting action into `[ComboKey: Entry]`; `Core/ShortcutRouter.swift` is the input-thread consumer,
+placed after keyboard and mouse. `EventBus` takes the pause combos from the same table (`setPauseCombos`;
+`setPauseShortcut` is kept as a one-combo wrapper). Removed: key matching in `WindowModule` and `StripModule`, the
+whole of `ShelfModule` (its file is now a comment and can be deleted), and the keyboard-trigger path in
+`ButtonMapper` / `MouseModule`. Kept as before: priority (pause, keyboard rules, key-triggered system actions,
+window, strip, shelf), repeat policy, a swallowed key-up whichever modifiers are down, and each module's switch.
+`ActionRunner` now hops window and strip actions with `DispatchQueue.main.async` (as the modules did) instead of a
+`Task`, so held shortcuts run in order. The per-module config fields (`windows.shortcuts` and so on) stay: the
+settings screens, importers, validation and `inputWarnings` read them, and `config.json` (`bindings`, version 7)
+is unchanged. Tests: `ShortcutTableTests.swift` (table and router).
+
+**To try on a build.** Held ⌃⌥ + arrow (half, once) and grow/shrink (repeats); strip focus keys held; pause shortcut
+while paused and while a remap exists; a key remapped into a window shortcut; a key bound to Mission Control, to a
+key press and to Grab Text; the shelf shortcut; switching the window, strip, shelf and mouse modules off one by one;
+editing shortcuts in Settings (the table is swapped on every change); release the modifier before the key.
+
 ---
 
 # Audit (12 Nov 2026)
@@ -1548,6 +1592,9 @@ using `Date()` (monotonic clock and a press number for stale timers, 28 Nov). Pe
 down after a front-app change (a key-up now follows its key-down, 28 Nov). Document conversions on the main
 thread (reading and writing now run in the background; only HTML input and PDF/HTML output hop to main, 28 Nov).
 Quit on Close and the strip creating two Accessibility observers per app (one shared `AXAppObserverHub`, 28 Nov).
+`StripController` being one 1,898-line file (core plus seven `StripController+*.swift` extensions, 28 Nov).
+Shortcuts living in two shapes at run time: key shortcuts are one compiled `ShortcutTable` run by `ShortcutRouter`,
+and the window, strip, shelf and key-trigger matching in their modules is gone (28 Nov).
 
 **Still open.**
 - Gestures and keyboard actions can still pick different displays: the overview uses the pointer's display
@@ -1558,9 +1605,8 @@ Quit on Close and the strip creating two Accessibility observers per app (one sh
   mouse-entered events must also receive clicks, so it would swallow clicks on the menu bar's centre and on the
   tab, which the click trigger reads through the global monitor today. See the 28 Nov addendum.
 - Smooth scrolling still uses the deprecated `CVDisplayLink`.
-- Shortcuts still live in two shapes (the single shortcut table of Step 5 was not built; Step 5 made the
-  existing path cheaper instead).
-- `StripController` was not split and is now 1,829 lines.
+- Shortcuts for plain keys are now one table, but they are still *stored* in per-module fields next to the flat
+  `bindings` list, so `apps` filters on window/strip/system key shortcuts are not kept (see the 28 Nov addendum).
 - No tests yet for app activation, `WindowModule` or `LinkRouter`.
 
 ### Findings (12 Nov 2026)

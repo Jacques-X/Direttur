@@ -13,7 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var stripModule: StripModule?
     private var shelfController: ShelfController?
     private var convertController: ConvertController?
-    private var shelfModule: ShelfModule?
+    private var shortcutRouter: ShortcutRouter?
 
     /// Termination signals (`kill`, a shell script stopping the app) end up in a normal quit, so the
     /// strip's parked windows come back instead of being left for `WindowRescue`.
@@ -173,11 +173,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let stripInput = StripModule(config: prefs.config.strip, controller: strip)
         stripModule = stripInput
 
-        let shelfInput = ShelfModule(config: prefs.config.shelf)
-        shelfModule = shelfInput
+        // One table for the plain key shortcuts (window, strip, system, key press, shelf, grab text).
+        // The router comes after the keyboard module (remaps and tap-hold see keys first) and the mouse module.
+        let table = ShortcutTable.compile(config: prefs.config)
+        let router = ShortcutRouter(table: table)
+        shortcutRouter = router
+        logConflicts(of: table)
 
-        bus.replaceConsumers([keyboard, mouse, windows, stripInput, shelfInput])
-        bus.setPauseShortcut(prefs.config.general.pauseShortcut.map(HotkeyParser.Combo.init(keySpec:)))
+        bus.replaceConsumers([keyboard, mouse, router, windows, stripInput])
+        bus.setPauseCombos(table.pauseCombos)
         bus.setAutoPauseApps(prefs.config.general.autoPauseBundleIds)
         bus.setInputNeeds(Self.inputNeeds(prefs.config))
 
@@ -191,7 +195,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let old = lastAppliedConfig
         lastAppliedConfig = cfg
         applyLaunchAtLogin()
-        EventBus.shared.setPauseShortcut(cfg.general.pauseShortcut.map(HotkeyParser.Combo.init(keySpec:)))
+        // The shortcut table is rebuilt for every change and swapped in whole, only when it differs.
+        let table = ShortcutTable.compile(config: cfg)
+        if let router = shortcutRouter, router.table != table {
+            router.update(table: table)
+            EventBus.shared.setPauseCombos(table.pauseCombos)
+            logConflicts(of: table)
+        }
         EventBus.shared.setAutoPauseApps(cfg.general.autoPauseBundleIds)
         EventBus.shared.setInputNeeds(Self.inputNeeds(cfg))
         // Each module is only told when its own part of the settings changed (a slider drag used to
@@ -204,10 +214,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             stripController?.update(config: cfg.strip)
         }
         if old?.shelf != cfg.shelf {
-            shelfModule?.update(config: cfg.shelf)
             shelfController?.update(config: cfg.shelf)
         }
         convertController?.update(config: cfg.convert)
+    }
+
+    private func logConflicts(of table: ShortcutTable) {
+        for conflict in table.conflicts {
+            Log.input.notice("Shortcut conflict: \(conflict.message, privacy: .public)")
+        }
     }
 
     /// Keyboard, mouse and window settings aren't Equatable, so they are compared by their encoded form.

@@ -6,10 +6,15 @@ import CoreGraphics
 // An InputBinding says "when this trigger happens, run this action". `config.json` (version 6) stores
 // every shortcut, remap, rule and mouse mapping as one `bindings` list.
 //
-// At run time the modules still read their own settings (`windows.shortcuts`, the keyboard profile,
-// `mouse.gestureMappings`…). Those fields are a projection of the bindings: `DiretturConfig.bindings`
-// reads them as one list, and assigning to it rebuilds them. The tap-hold engine, the key remapper,
-// the window and strip dispatchers and the button mapper therefore need no changes.
+// The settings still keep per-module fields (`windows.shortcuts`, the keyboard profile,
+// `mouse.gestureMappings`…) that the settings screens and importers edit. They are a projection of the
+// bindings: `DiretturConfig.bindings` reads them as one list, and assigning to it rebuilds them.
+//
+// At run time, plain key shortcuts (window, strip, system, key press, pause, shelf, grab text) do not
+// read those fields: `ShortcutTable.compile` turns the enabled bindings into one table, and
+// `ShortcutRouter` / `EventBus` match keys against it. Only the stateful engines still read module
+// fields: the key remapper and tap-hold/sequence engine (keyboard profile) and the button mapper
+// (`mouse.gestureMappings`, mouse buttons only).
 
 /// Which part of Direttur runs a binding's action. A binding is inert while its module is off.
 enum BindingModule: String, Codable, CaseIterable {
@@ -88,8 +93,9 @@ extension BindingAction {
         }
     }
 
-    /// Actions a plain key press runs through the mouse module's key triggers. Window and strip actions,
-    /// pause and the shelf have their own key handling in their modules.
+    /// Actions that are stored as a keyboard-triggered gesture in `mouse.gestureMappings` when their trigger
+    /// is a key press. (Window and strip actions, pause and the shelf have their own settings fields.) At
+    /// run time every one of these key shortcuts is an entry in `ShortcutTable`, not a gesture.
     var runsFromKeyPress: Bool {
         switch self {
         case .keystroke, .system, .grabText: return true

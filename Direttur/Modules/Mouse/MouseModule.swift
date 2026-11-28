@@ -37,7 +37,7 @@ final class MouseModule: EventConsumer {
             }
             return nil  // suppressed
 
-        case .keyDown, .keyUp, .otherMouseDown, .otherMouseDragged, .otherMouseUp:
+        case .otherMouseDown, .otherMouseDragged, .otherMouseUp:
             if let result = buttonMapper.handle(event: event) {
                 return Unmanaged.passUnretained(result)
             }

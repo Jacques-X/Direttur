@@ -15,7 +15,12 @@ enum ActionRunner {
             SystemActions.type(spec)
         case .tapHold(let tap, _, _):
             SystemActions.type(tap)
-        case .window, .strip, .pause, .toggleShelf, .grabText:
+        case .window(let window):
+            // The main queue, not a Task: held shortcuts send many in a row, and they must run in order.
+            DispatchQueue.main.async { WindowModule.current?.run(window) }
+        case .strip(let strip):
+            DispatchQueue.main.async { StripController.current?.perform(strip) }
+        case .pause, .toggleShelf, .grabText:
             Task { @MainActor in runOnMain(action) }
         }
     }

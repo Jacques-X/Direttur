@@ -1,8 +1,9 @@
 import AppKit
 import CoreGraphics
 
-/// Window management module. Listens for configured hotkeys via the EventBus
-/// and moves/resizes the frontmost window using AXUIElement.
+/// Window management module. Runs window actions on the frontmost window using AXUIElement, and
+/// watches window drags for snap-to-edges. Key shortcuts do not come here: `ShortcutRouter` matches
+/// them (see `ShortcutTable`) and `ActionRunner` calls `run(_:)`.
 final class WindowModule: EventConsumer {
 
     /// The running module, for actions triggered elsewhere (mouse gestures, sequences, links).
@@ -13,14 +14,11 @@ final class WindowModule: EventConsumer {
         perform(action: action)
     }
 
-    // `config` and `shortcuts` are written on main (update) and read on the input thread.
+    // `config` is written on main (update) and read on the input thread.
     private let lock = NSLock()
     private var config: WindowsConfig
     private let mover = WindowMover.shared
     private let history: WindowHistory
-    private var shortcuts: [HotkeyParser.Combo: WindowAction] = [:]
-    /// Input-thread only: keys whose key-down was swallowed, so their key-up is swallowed too.
-    private var suppressedKeyUps: Set<CGKeyCode> = []
     private var drag: DragState?
     private var snapRestoreFrames: [String: CGRect] = [:]
     private var previewWindow: NSWindow?
@@ -46,7 +44,6 @@ final class WindowModule: EventConsumer {
     init(config: WindowsConfig) {
         self.config = config
         self.history = WindowHistory(maxDepth: config.undoHistoryDepth)
-        buildShortcutMap()
         QuitOnClose.shared.update(config: config)
     }
 
@@ -57,7 +54,6 @@ final class WindowModule: EventConsumer {
             hidePreview()
         }
         history.updateMaxDepth(config.undoHistoryDepth)
-        buildShortcutMap()
         QuitOnClose.shared.update(config: config)
     }
 
@@ -66,45 +62,15 @@ final class WindowModule: EventConsumer {
     func handle(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         // Events this module never looks at (most of them) leave before any lock is taken.
         switch type {
-        case .keyDown, .keyUp, .leftMouseDown, .leftMouseDragged, .leftMouseUp: break
+        case .leftMouseDown, .leftMouseDragged, .leftMouseUp: break
         default: return Unmanaged.passUnretained(event)
         }
         // Only what is needed is read, not a copy of the whole configuration.
-        let (enabled, snapEnabled, shortcuts) = lock.withLock { (config.enabled, config.snapToEdges.enabled, self.shortcuts) }
-        guard enabled else { return Unmanaged.passUnretained(event) }
-
-        if snapEnabled {
+        let (enabled, snapEnabled) = lock.withLock { (config.enabled, config.snapToEdges.enabled) }
+        if enabled && snapEnabled {
             handleDrag(type: type, event: event)
         }
-
-        switch type {
-        case .keyDown:
-            // Combo(event:) normalizes flags, so a dictionary lookup matches exactly like combo.matches(event:).
-            let combo = HotkeyParser.Combo(event: event)
-            guard let action = shortcuts[combo] else { return Unmanaged.passUnretained(event) }
-            suppressedKeyUps.insert(combo.keyCode)
-            // Holding the key repeats key-downs: only the step-wise actions (grow, shrink, nudge) repeat.
-            if event.isAutorepeat && !action.repeatsWhenHeld {
-                return nil
-            }
-            // Dispatch on main thread (AXUIElement must be called from main)
-            DispatchQueue.main.async { [weak self] in
-                self?.perform(action: action)
-            }
-            return nil  // suppress the hotkey event
-
-        case .keyUp:
-            // The key-down was swallowed, so the app must not see a key-up for it either.
-            if suppressedKeyUps.remove(event.keyCode) != nil { return nil }
-            return Unmanaged.passUnretained(event)
-
-        default:
-            return Unmanaged.passUnretained(event)
-        }
-    }
-
-    func inputSuspended() {
-        suppressedKeyUps.removeAll()
+        return Unmanaged.passUnretained(event)
     }
 
     // MARK: - Drag snapping
@@ -475,18 +441,5 @@ final class WindowModule: EventConsumer {
             glide.move(window, id: windowId, from: axFrame, to: newAX,
                        within: ScreenHelper.quartzToAX(rect: destVisible), duration: duration)
         }
-    }
-
-    // MARK: - Shortcut map
-
-    private func buildShortcutMap() {
-        var map: [HotkeyParser.Combo: WindowAction] = [:]
-        let configShortcuts = lock.withLock { config.shortcuts }
-        for shortcut in configShortcuts {
-            if let combo = HotkeyParser.Combo(key: shortcut.key, modifiers: shortcut.modifiers) {
-                map[combo] = shortcut.action
-            }
-        }
-        lock.withLock { shortcuts = map }
     }
 }

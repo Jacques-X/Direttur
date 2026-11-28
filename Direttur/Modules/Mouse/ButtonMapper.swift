@@ -2,17 +2,14 @@ import AppKit
 import CoreGraphics
 import QuartzCore
 
-/// Maps extra mouse buttons (button 3+) to system actions.
+/// Maps extra mouse buttons (button 3+) to actions: clicks, holds, drags and swipes.
+/// Key shortcuts are not handled here any more: they are entries in `ShortcutTable`, run by `ShortcutRouter`.
 final class ButtonMapper {
 
-    // `mappings`/`keyboardMappings` are replaced wholesale on the main thread (update)
-    // and read on the tap thread; guarded by `lock`. The remaining state is tap-thread only.
+    // `mappings` is replaced wholesale on the main thread (update) and read on the tap thread;
+    // guarded by `lock`. The remaining state is tap-thread only.
     private let lock = NSLock()
     private var mappings: [Int: MouseGestureMapping] = [:]
-    private var keyboardMappings: [HotkeyParser.Combo: MouseGestureMapping] = [:]
-    // Keyed by keycode only: modifiers are frequently released before the key itself,
-    // so a combo-keyed set would fail to match the corresponding key-up.
-    private var suppressedKeyUps: Set<CGKeyCode> = []
     private var activeGesture: ActiveGesture?
     /// A button held for "Swipe the Strip". Input thread only.
     private var swipe: SwipeState?
@@ -69,31 +66,15 @@ final class ButtonMapper {
                 .map { ($0.button, $0) },
             uniquingKeysWith: { _, newer in newer }
         )
-        let newKeyboardMappings = Dictionary(
-            effective.compactMap { mapping -> (HotkeyParser.Combo, MouseGestureMapping)? in
-                guard let combo = mapping.triggerCombo else { return nil }
-                return (combo, mapping)
-            },
-            uniquingKeysWith: { _, newer in newer }
-        )
         // Never leave the pointer frozen if the settings change in the middle of a swipe.
         CGAssociateMouseAndMouseCursorPosition(1)
-        lock.withLock {
-            self.mappings = newMappings
-            self.keyboardMappings = newKeyboardMappings
-        }
+        lock.withLock { self.mappings = newMappings }
     }
 
     /// Returns nil to suppress the original button event when an action was fired,
     /// otherwise returns the event unchanged.
     func handle(event: CGEvent) -> CGEvent? {
         switch event.type {
-        case .keyDown:
-            return handleKeyboardTrigger(event: event, isDown: true)
-
-        case .keyUp:
-            return handleKeyboardTrigger(event: event, isDown: false)
-
         case .otherMouseDown:
             let button = Int(event.getIntegerValueField(.mouseEventButtonNumber))
             guard let mapping = lock.withLock({ mappings[button] }) else { return event }
@@ -233,30 +214,5 @@ final class ButtonMapper {
         gesture.holdFired = true
         activeGesture = gesture
         ActionRunner.run(action)
-    }
-
-    private func handleKeyboardTrigger(event: CGEvent, isDown: Bool) -> CGEvent? {
-        let keyboardMappings = lock.withLock { self.keyboardMappings }
-        guard !keyboardMappings.isEmpty || !suppressedKeyUps.isEmpty else { return event }
-
-        // Combo(event:) normalizes flags, so the dictionary lookup works even though
-        // live events carry device-dependent flag bits.
-        let combo = HotkeyParser.Combo(event: event)
-
-        if isDown, let mapping = keyboardMappings[combo] {
-            // Ignore autorepeat so a held trigger doesn't re-fire the action.
-            if !event.isAutorepeat,
-               let action = mapping.resolvedAction(.click) {
-                ActionRunner.run(action)
-            }
-            suppressedKeyUps.insert(combo.keyCode)
-            return nil
-        }
-
-        if !isDown, suppressedKeyUps.remove(combo.keyCode) != nil {
-            return nil
-        }
-
-        return event
     }
 }

@@ -1,8 +1,9 @@
 import CoreGraphics
 import Foundation
 
-/// Event-tap side of the strip: hotkeys, the modifier-scroll gesture, and mouse-up notifications.
-/// All window work is handed to `StripController` on the main thread.
+/// Event-tap side of the strip: the modifier-scroll gesture and mouse-up notifications. Strip hotkeys
+/// are matched by `ShortcutRouter` (see `ShortcutTable`). All window work is handed to `StripController`
+/// on the main thread.
 final class StripModule: EventConsumer {
 
     // Written on the main thread (update), read on the tap thread (handle).
@@ -11,34 +12,25 @@ final class StripModule: EventConsumer {
     /// What the tap needs from `config`, kept apart so an event never copies the whole configuration.
     private var enabled = false
     private var scrollRequired: CGEventFlags = []     // empty: modifier-scroll is off
-    private var shortcuts: [HotkeyParser.Combo: StripAction] = [:]
     private weak var controller: StripController?
-
-    /// Tap-thread only: keys whose key-down we swallowed, so their key-up is swallowed too.
-    private var suppressedKeyUps: Set<CGKeyCode> = []
 
     init(config: StripConfig, controller: StripController) {
         self.config = config
         self.controller = controller
-        rebuildShortcuts()
+        rebuildSettings()
     }
 
     func update(config: StripConfig) {
         lock.withLock { self.config = config }
-        rebuildShortcuts()
+        rebuildSettings()
     }
 
-    private func rebuildShortcuts() {
-        var map: [HotkeyParser.Combo: StripAction] = [:]
+    private func rebuildSettings() {
         let current = lock.withLock { config }
-        for shortcut in current.shortcuts {
-            if let combo = shortcut.combo { map[combo] = shortcut.action }
-        }
         let scrollRequired = current.scrollModifierEnabled
             ? CGEventFlags(modifierStrings: [current.scrollModifier]).intersection(.standardModifiers)
             : []
         lock.withLock {
-            shortcuts = map
             enabled = current.enabled
             self.scrollRequired = scrollRequired
         }
@@ -46,35 +38,16 @@ final class StripModule: EventConsumer {
 
     // MARK: - EventConsumer
 
-    func inputSuspended() {
-        suppressedKeyUps.removeAll()
-    }
-
     func handle(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         switch type {
-        case .keyDown, .keyUp, .leftMouseUp, .scrollWheel: break
+        case .leftMouseUp, .scrollWheel: break
         default: return Unmanaged.passUnretained(event)
         }
-        let (enabled, shortcuts) = lock.withLock { (self.enabled, self.shortcuts) }
+        let enabled = lock.withLock { self.enabled }
         guard enabled else { return Unmanaged.passUnretained(event) }
         let target = controller
 
         switch type {
-        case .keyDown:
-            let combo = HotkeyParser.Combo(event: event)
-            guard let action = shortcuts[combo] else { return Unmanaged.passUnretained(event) }
-            suppressedKeyUps.insert(combo.keyCode)
-            // Holding the key repeats key-downs: only moving along the strip repeats.
-            if event.isAutorepeat && !action.repeatsWhenHeld {
-                return nil
-            }
-            DispatchQueue.main.async { [weak target] in target?.perform(action) }
-            return nil
-
-        case .keyUp:
-            if suppressedKeyUps.remove(event.keyCode) != nil { return nil }
-            return Unmanaged.passUnretained(event)
-
         case .leftMouseUp:
             // Let the window settle after the button goes up, then see whether it was dragged.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak target] in
