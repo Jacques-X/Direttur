@@ -8,7 +8,9 @@ final class OverviewThumbnails: @unchecked Sendable {
 
     /// Latest picture per window key, so reopening the overview shows something immediately.
     private(set) var cache: [String: NSImage] = [:]
-    private var askedForPermission = false
+    private var toldAboutPermission = false
+    /// Set once System Settings has been opened for this, so it never opens by itself again.
+    private static let openedSettingsKey = "overviewOpenedScreenRecordingSettings"
 
     /// Strip window keys look like "cgwid:1234"; the number is the CGWindowID.
     static func windowNumber(forKey key: String) -> CGWindowID? {
@@ -24,10 +26,7 @@ final class OverviewThumbnails: @unchecked Sendable {
         cache = cache.filter { live.contains($0.key) }
         guard !targets.isEmpty else { return }
         guard CGPreflightScreenCaptureAccess() else {
-            if !askedForPermission {
-                askedForPermission = true
-                CGRequestScreenCaptureAccess()
-            }
+            explainMissingPermission()
             return
         }
         guard #available(macOS 14.0, *) else { return }
@@ -37,14 +36,21 @@ final class OverviewThumbnails: @unchecked Sendable {
 
         nonisolated(unsafe) let deliver = deliver
         Task { [weak self] in
-            guard let content = try? await SCShareableContent.excludingDesktopWindows(
-                false, onScreenWindowsOnly: false)
-            else { return }
+            let content: SCShareableContent
+            do {
+                content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            } catch {
+                Log.strip.error("Overview previews: window list failed: \(error.localizedDescription, privacy: .public)")
+                return
+            }
 
             struct Job: @unchecked Sendable { let window: SCWindow; let key: String }
             let jobs: [Job] = content.windows.compactMap { window in
                 guard let key = wanted[window.windowID], window.frame.width > 1, window.frame.height > 1 else { return nil }
                 return Job(window: window, key: key)
+            }
+            if jobs.count < wanted.count {
+                Log.strip.info("Overview previews: \(wanted.count - jobs.count, privacy: .public) of \(wanted.count, privacy: .public) windows not found by ScreenCaptureKit")
             }
 
             // A few pictures are taken at once instead of one after another, so a busy overview fills in sooner.
@@ -62,9 +68,14 @@ final class OverviewThumbnails: @unchecked Sendable {
                             configuration.height = max(1, Int(pixelWidth * window.frame.height / window.frame.width))
                             configuration.showsCursor = false
 
-                            guard let image = try? await SCScreenshotManager.captureImage(
-                                contentFilter: filter, configuration: configuration)
-                            else { return }
+                            let image: CGImage
+                            do {
+                                image = try await SCScreenshotManager.captureImage(
+                                    contentFilter: filter, configuration: configuration)
+                            } catch {
+                                Log.strip.error("Overview previews: capture of window \(window.windowID, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                                return
+                            }
                             let picture = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
                             await MainActor.run {
                                 self?.cache[job.key] = picture
@@ -75,5 +86,23 @@ final class OverviewThumbnails: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    /// Without Screen Recording the cards show app icons. macOS asks only the first time an app requests
+    /// it (and the grant is tied to the bundle id, so the Conductor → Direttur rename lost it), so after
+    /// that say so once per launch, and open the right pane of System Settings the first time ever.
+    private func explainMissingPermission() {
+        guard !toldAboutPermission else { return }
+        toldAboutPermission = true
+        Log.strip.info("Overview previews: no Screen Recording permission, showing app icons")
+        CGRequestScreenCaptureAccess()
+        Toast.shared.show("Window previews need Screen Recording: allow Direttur, then relaunch it",
+                          symbol: "rectangle.dashed.badge.record")
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: Self.openedSettingsKey),
+              let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        else { return }
+        defaults.set(true, forKey: Self.openedSettingsKey)
+        NSWorkspace.shared.open(url)
     }
 }

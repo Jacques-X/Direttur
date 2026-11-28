@@ -430,8 +430,9 @@ were working on, and sideways swipes turn the ring under the pointer.
 - Close: swipe down, press Esc, or click the background.
 - macOS also uses a three-finger swipe up for Mission Control and apps cannot cancel it. Turn it off in
   System Settings → Trackpad → More Gestures (or switch Direttur to four fingers).
-- Previews need the Screen Recording permission (the first open asks for it; relaunch Direttur after
-  allowing). Without it, app icons are shown instead. Previews of windows scrolled off-screen may fall
+- Previews need the Screen Recording permission (relaunch Direttur after allowing). Without it, app icons
+  are shown and a message says so; the first time, System Settings opens at Screen Recording. The grant
+  belongs to the bundle id, so a Conductor-era grant does not carry over to Direttur. Previews of windows scrolled off-screen may fall
   back to the icon on some macOS versions.
 
 **Saved state.** The layout (order, widths, heights) is saved to `~/.config/direttur/strip-state.json`
@@ -1285,6 +1286,15 @@ shelf, toast and convert ring and defers constraint requests made mid-pass, whic
   `overviewMoved(key, to:, at:)` moves the item between `Strip`s like `moveToAdjacentDisplay` but at a chosen index.
   `overviewDisplay` is gone.
 - Not done: the other ring does not open a gap where the window will land; the keyboard only drives one ring.
+
+### Addendum: overview previews say why they are missing — 28 November 2026 (not yet built or run)
+
+- The overview showed app icons instead of windows with no explanation. `OverviewThumbnails` returned
+  silently when Screen Recording was missing (`CGRequestScreenCaptureAccess` only prompts the first time,
+  and the rename to `com.jacquesx.Direttur` dropped the old grant) and swallowed every capture error.
+- Now: without the permission, a toast once per launch, and System Settings › Screen Recording opens the
+  first time ever (`UserDefaults` key `overviewOpenedScreenRecordingSettings`). Window-list and capture
+  errors, and windows ScreenCaptureKit could not find, are logged under `strip`.
 
 ---
 
