@@ -3,7 +3,7 @@
 #
 #   ./scripts/install.sh
 #
-# Needs Xcode and XcodeGen (brew install xcodegen), and ../XToolsKit beside this folder.
+# Needs Xcode and XcodeGen (brew install xcodegen). XToolsKit is in Packages/XToolsKit.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,8 +21,8 @@ if ! command -v xcodegen >/dev/null 2>&1; then
   echo "XcodeGen not found. Run: brew install xcodegen" >&2
   exit 1
 fi
-if [[ ! -f "$ROOT_DIR/../XToolsKit/Package.swift" ]]; then
-  echo "XToolsKit not found next to $ROOT_DIR. It holds the shared XTools look." >&2
+if [[ ! -f "$ROOT_DIR/Packages/XToolsKit/Package.swift" ]]; then
+  echo "Packages/XToolsKit is missing. It holds the shared XTools look (see scripts/sync-xtoolskit.sh)." >&2
   exit 1
 fi
 

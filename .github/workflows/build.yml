@@ -2,12 +2,7 @@ name: Build and test
 
 # Builds Direttur and runs DiretturTests on every push and pull request.
 #
-# Needs two checkouts side by side, because project.yml refers to XToolsKit as `../XToolsKit`:
-#   <workspace>/Direttur    this repository
-#   <workspace>/XToolsKit   github.com/Jacques-X/XToolsKit (must be pushed there)
-# If XToolsKit is private, save a fine-grained token with read access to it as the repository
-# secret XTOOLSKIT_TOKEN. Without the secret the workflow falls back to the default token, which
-# can only read this repository.
+# XToolsKit (the shared XTools look) is vendored in Packages/XToolsKit, so one checkout is enough.
 #
 # Signing: the project is signed with a development team and "Apple Development" locally. CI has
 # no certificates, so signing is switched off with build settings on the command line (project.yml
@@ -33,13 +28,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: Direttur
-
-      - name: Check out XToolsKit
-        uses: actions/checkout@v4
-        with:
-          repository: Jacques-X/XToolsKit
-          path: XToolsKit
-          token: ${{ secrets.XTOOLSKIT_TOKEN || github.token }}
 
       - name: Select the newest Xcode 16
         run: |

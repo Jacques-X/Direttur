@@ -9,7 +9,7 @@ options:
 packages:
   # The shared XTools look: tokens, components, About panel, legacy migration.
   XToolsKit:
-    path: ../XToolsKit
+    path: Packages/XToolsKit
   # Terminal emulator for the shelf's Terminal tab.
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm
