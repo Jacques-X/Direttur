@@ -34,6 +34,12 @@ final class ShelfController {
     private var detector = DragSessionDetector()
     private var storeObserver: AnyCancellable?
     private var screenObserver: NSObjectProtocol?
+    private var pauseObserver: NSObjectProtocol?
+    /// Watches for the pointer entering or leaving the tab (tray closed) or leaving the tray (opened by hover),
+    /// on the input thread, so pointer moves elsewhere don't wake the main thread.
+    private lazy var hoverWatcher = ShelfHoverWatcher { [weak self] in
+        Task { @MainActor in self?.handleMouseMoved() }
+    }
     private var hoverTimer: Timer?
     private var closeTimer: Timer?
     private var buttonWatcher: Timer?
@@ -89,6 +95,12 @@ final class ShelfController {
         store.applyRetention(config.retention, atLaunch: !didApplyLaunchRetention)
         didApplyLaunchRetention = true
         installMonitors()
+        pauseObserver = NotificationCenter.default.addObserver(
+            forName: .inputPauseChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refreshHoverZones() }
+        }
+        refreshHoverZones()
         storeObserver = store.$items
             .dropFirst()
             .receive(on: DispatchQueue.main)
@@ -105,6 +117,9 @@ final class ShelfController {
         guard isRunning else { return }
         isRunning = false
         removeMonitors()
+        hoverWatcher.apply(nil)
+        if let pauseObserver { NotificationCenter.default.removeObserver(pauseObserver) }
+        pauseObserver = nil
         storeObserver = nil
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         screenObserver = nil
@@ -166,6 +181,7 @@ final class ShelfController {
         }
         removeMonitors()
         installMonitors()
+        refreshHoverZones()
         if model.phase == .tray { relayout() } else { refreshTab() }
     }
 
@@ -182,9 +198,38 @@ final class ShelfController {
         // Drags are always watched (only while the button is down, so it costs nothing otherwise): a
         // drag that starts outside the open tray must not close it, so a file can be dropped into it.
         add(.leftMouseDragged) { [weak self] _ in self?.handleMouseDragged() }
-        if config.hoverTrigger {
-            add(.mouseMoved) { [weak self] _ in self?.handleMouseMoved() }
+        // Pointer moves are not watched here: `hoverWatcher` does that on the input thread.
+    }
+
+    /// Hot rectangles for the hover watcher, in CG global coordinates (top-left origin), or nil when hovering
+    /// is not wanted (trigger off, shelf off, paused, no display enabled).
+    ///
+    /// Tray closed: the tab of every enabled display (the area `ShelfLayout.isOnTab` accepts). Tray open and
+    /// opened by hover (not the terminal): the tray with its exit margin. Otherwise the tray stays open
+    /// until clicked away, but any pointer move still cancels a pending close, so no rectangles: the watcher
+    /// reports the first move only.
+    private func currentHoverZones() -> ShelfHoverZones? {
+        guard isRunning, config.enabled, config.hoverTrigger, !isPaused else { return nil }
+        if model.phase == .tray {
+            guard openedBy == .hover, model.mode != .terminal, let tray = currentTrayFrame else {
+                return ShelfHoverZones(rects: [])
+            }
+            let area = tray.insetBy(dx: -ShelfLayout.trayMargin, dy: -ShelfLayout.trayMargin)
+            return ShelfHoverZones(rects: [ScreenHelper.quartzToAX(rect: area)])
         }
+        let rects = NSScreen.screens.filter(isEnabled).map { screen -> CGRect in
+            let tab = NotchGeometry.tab(for: screen)
+            // The same area as `ShelfLayout.isOnTab`: 4 points of slack at the sides and above.
+            let area = CGRect(x: tab.minX - 4, y: tab.minY, width: tab.width + 8, height: tab.height + 4)
+            return ScreenHelper.quartzToAX(rect: area)
+        }
+        return rects.isEmpty ? nil : ShelfHoverZones(rects: rects)
+    }
+
+    /// Publishes the current hover zones. Call whenever the tray opens, closes or resizes, or the displays,
+    /// settings or pause state change.
+    private func refreshHoverZones() {
+        hoverWatcher.apply(currentHoverZones())
     }
 
     private func removeMonitors() {
@@ -239,6 +284,7 @@ final class ShelfController {
         }
     }
 
+    /// Runs when the pointer entered or left a hover zone (see `currentHoverZones`), not on every move.
     private func handleMouseMoved() {
         guard !isPaused else { return }
         let point = NSEvent.mouseLocation
@@ -567,10 +613,12 @@ final class ShelfController {
                 self.model.phase = .tray
                 self.model.offsetX = tray.midX - window.midX
             }
+            self.refreshHoverZones()
             if self.model.mode == .terminal { self.revealTerminal(after: Motion.settleTime) }
         }
 
         if trigger == .drag { watchForButtonRelease() }
+        refreshHoverZones()
     }
 
     func close() {
@@ -597,6 +645,7 @@ final class ShelfController {
             if let tabCenter, let panel { model.offsetX = tabCenter - panel.frame.midX }
             model.dropTargeted = false
         }
+        refreshHoverZones()
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard let self, self.layoutGeneration == generation else { return }
@@ -625,7 +674,10 @@ final class ShelfController {
                 if NSEvent.pressedMouseButtons & 1 == 0 {
                     timer.invalidate()
                     self.buttonWatcher = nil
-                    if self.openedBy == .drag { self.scheduleClose(after: 1.2) }
+                    if self.openedBy == .drag {
+                        self.scheduleClose(after: 1.2)
+                        self.hoverWatcher.rearm()   // a pointer move cancels this close
+                    }
                 }
             }
         }
@@ -663,6 +715,7 @@ final class ShelfController {
 
     /// Re-measures the open tray (items were added or removed, or the displays changed).
     private func relayout() {
+        refreshHoverZones()
         guard model.phase == .tray, let screen = activeScreen, NSScreen.screens.contains(screen) else {
             refreshTab()
             return
@@ -696,6 +749,7 @@ final class ShelfController {
 
     /// Shows or hides the small count tab while the tray is closed.
     private func refreshTab() {
+        refreshHoverZones()
         guard isRunning, model.phase != .tray, !isClosing else { return }
         if let activeScreen, !NSScreen.screens.contains(activeScreen) { self.activeScreen = nil }
         let wanted = config.showCountBadge && !store.items.isEmpty
@@ -771,7 +825,10 @@ final class ShelfController {
     @discardableResult
     func ingest(_ providers: [NSItemProvider]) -> Bool {
         let accepted = ShelfIngest.ingest(providers, into: store)
-        if accepted, openedBy == .drag { scheduleClose(after: 1.4) }
+        if accepted, openedBy == .drag {
+            scheduleClose(after: 1.4)
+            hoverWatcher.rearm()   // a pointer move cancels this close
+        }
         return accepted
     }
 

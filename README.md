@@ -9,8 +9,8 @@ notes and history, and the 12 Nov 2026 audit. This is the only documentation fil
 ## XTools and the rename (16 Nov 2026)
 
 Direttur (Maltese for “conductor”) was called **Conductor**. It is one of the XTools apps (Spazju, Direttur,
-Folja, Librerija) and takes its look from the shared package `../XToolsKit` (accent, type, spacing, KeyCaps,
-StatusPill, Callout, Hint, EmptyRow, RowMenu, hoverHighlight, SymbolTile). Edit those there, not here.
+Folja, Librerija) and takes its look from the shared package XToolsKit, vendored in `Packages/XToolsKit` (accent, type, spacing, KeyCaps,
+StatusPill, Callout, Hint, EmptyRow, RowMenu, hoverHighlight, SymbolTile). Edit those in the original `XTools/XToolsKit`, not here or in the copy.
 
 - Bundle ID `com.conductor.Conductor` → `com.jacquesx.Direttur`; module, target and folder `Conductor` → `Direttur`.
 - On first launch `DiretturApp.init` moves `~/.config/conductor` → `~/.config/direttur` and
@@ -20,7 +20,11 @@ StatusPill, Callout, Hint, EmptyRow, RowMenu, hoverHighlight, SymbolTile). Edit 
 - macOS ties Accessibility and Input Monitoring permission to the bundle ID, so the new app asks for both again,
   once. Remove the old Conductor entries from System Settings › Privacy & Security, and the old login item.
 - Regenerate the project after pulling: `xcodegen generate`. The old `Conductor.xcodeproj` is no longer used.
-- Icons, the menu bar icon and the DMG background come from `../XToolsKit/scripts/make_assets.py --install`.
+- Icons, the menu bar icon and the DMG background come from the original XToolsKit
+  (`XTools/XToolsKit/scripts/make_assets.py --install`), which is not vendored.
+- `Packages/XToolsKit` is a copy (Package.swift, Sources, Tests, README) so Direttur builds from a plain clone.
+  Edit the original `XTools/XToolsKit`, then run `./scripts/sync-xtoolskit.sh` here and commit the result;
+  `Packages/XToolsKit/VENDORED.md` records which XToolsKit commit the copy came from.
 
 ## What it is
 
@@ -62,12 +66,10 @@ xcodebuild test -project Direttur.xcodeproj -scheme Direttur -destination 'platf
 
 #### Continuous integration
 
-`.github/workflows/build.yml` runs on every push and pull request (and by hand): it checks out Direttur and
-`XToolsKit` side by side (`project.yml` uses `../XToolsKit`), selects the newest Xcode 16 on `macos-15`, runs
+`.github/workflows/build.yml` runs on every push and pull request (and by hand): it checks out Direttur
+(XToolsKit comes with it, in `Packages/XToolsKit`), selects the newest Xcode 16 on `macos-15`, runs
 `xcodegen generate` and `xcodebuild test` with code signing switched off, and uploads the `.xcresult` when
-tests fail. `XToolsKit` must be pushed to `github.com/Jacques-X/XToolsKit`. If that repository is private, create a
-fine-grained token with read access to it and save it as the repository secret `XTOOLSKIT_TOKEN`; without the
-secret the workflow uses the default token, which cannot read other private repositories.
+tests fail. No secrets are needed.
 
 ## Architecture
 
@@ -227,6 +229,9 @@ xcodegen generate
 # 4. Open in Xcode
 open Direttur.xcodeproj
 ```
+
+Everything the build needs is in the repository, XToolsKit included (`Packages/XToolsKit`), so this works
+from a plain `git clone` on any Mac.
 
 The first build downloads SwiftTerm. Xcode asks you to trust its build plugin once ("Trust & Enable").
 From the command line, pass `-skipPackagePluginValidation` instead:
@@ -689,9 +694,10 @@ When you add or move UI files, run `xcodegen generate` again so Xcode picks them
 Every event Direttur intercepts passes through it before the app gets it, so the busy streams are only
 requested when a setting uses them: window drags only for *Snap windows when dragged to screen edges*,
 side-button drags only when a mouse button has an action, scrolling only for smooth scrolling, scroll
-direction or the strip's Option-scroll. The shelf's hover trigger (on by default) listens for pointer movement
-anywhere, so Direttur wakes on every move; it returns at once away from the top of the screen, but if you don't
-use hover to open the shelf, switch it off in the Shelf settings. Background timers (clipboard, permissions)
+direction or the strip's Option-scroll. The shelf's hover check no longer wakes Direttur on pointer moves: it
+listens passively (a listen-only event tap on the input thread) and only reacts when the pointer enters or
+leaves the notch area or the open tray. If you don't use hover to open the shelf, you can still switch it
+off in the Shelf settings, which removes the tap. Background timers (clipboard, permissions)
 let macOS batch their wake-ups.
 
 If you only use a trackpad, switching off **Input → Options → Smooth scrolling** keeps scroll events away from
@@ -1567,6 +1573,32 @@ while paused and while a remap exists; a key remapped into a window shortcut; a 
 key press and to Grab Text; the shelf shortcut; switching the window, strip, shelf and mouse modules off one by one;
 editing shortcuts in Settings (the table is swapped on every change); release the modifier before the key.
 
+### Addendum: shelf hover without waking the main thread — 28 November 2026 (not yet built or run)
+
+The shelf's `.mouseMoved` global monitor is gone. `ShelfHoverWatcher` (new, `Modules/Shelf/ShelfHoverWatcher.swift`)
+creates a listen-only `CGEvent` tap (`.cgSessionEventTap`, mouse moved only) whose run loop source sits on the
+input thread, like `EventBus`'s tap. Listen-only taps never delay or change events and need only Input Monitoring.
+`ShelfController` publishes a small list of hot rectangles in CG global coordinates (`ShelfHoverZones`, flipped from
+`NSScreen` frames with `ScreenHelper.quartzToAX`): with the tray closed, the tab area (`ShelfLayout.isOnTab`) of
+every enabled display; with the tray open from hover (and not on the Terminal tab), the tray plus its 12-point exit
+margin; with the tray open any other way, no rectangles, so only the first move after publishing is reported (a
+pointer move cancels a pending close, as before). The callback only compares `event.location` with the rectangles
+(one lock read per event) and dispatches to the main thread when the zone changes, where the old `handleMouseMoved`
+runs unchanged (hover timer, close-on-leave). Zones are republished when the tray opens, finishes opening, closes
+or relays out, on display and settings changes, and when input is paused or resumed; the tap exists only while
+hovering is wanted (trigger on, shelf on, not paused, a display enabled). If the tap cannot be created, the old
+global monitor is used and one line is logged. Mouse down/up and drag monitors are unchanged.
+
+One difference: with the tray open from hover, the 0.35 s close timer used to restart on every move outside the
+tray, so it closed when the pointer rested; now it closes 0.35 s after the pointer leaves. Tests:
+`ShelfHoverTests.swift` (zone matching and transitions). Added files need `xcodegen generate`.
+
+**To try on a build.** Hover the notch (opens after the delay), leave before the delay (cancels), leave the open tray
+(closes after about 0.35 s), re-enter quickly (stays open); a second display with the shelf on and one off; pause
+and resume with the pointer on the tab; hover off in Settings (no tap, check Activity Monitor wakeups); drag-open
+then move the pointer (the pending close cancels); the Terminal tab opened by hover stays open; Input Monitoring
+revoked (fallback, one log line).
+
 ---
 
 # Audit (12 Nov 2026)
@@ -1595,15 +1627,13 @@ Quit on Close and the strip creating two Accessibility observers per app (one sh
 `StripController` being one 1,898-line file (core plus seven `StripController+*.swift` extensions, 28 Nov).
 Shortcuts living in two shapes at run time: key shortcuts are one compiled `ShortcutTable` run by `ShortcutRouter`,
 and the window, strip, shelf and key-trigger matching in their modules is gone (28 Nov).
+The shelf hover trigger waking the main thread on every pointer move: now a listen-only event tap on the input
+thread that reports only zone changes (28 Nov, see the addendum "shelf hover without waking the main thread").
 
 **Still open.**
 - Gestures and keyboard actions can still pick different displays: the overview uses the pointer's display
   only when opened by a gesture, otherwise the focused window's (`activeDisplayID`).
 - Parking with stacked or three-display layouts: not rechecked.
-- The shelf hover trigger is still a global mouse-moved monitor (it wakes the main thread on every pointer move,
-  then returns at once away from the top edge). A tracking panel was not built: a panel that receives
-  mouse-entered events must also receive clicks, so it would swallow clicks on the menu bar's centre and on the
-  tab, which the click trigger reads through the global monitor today. See the 28 Nov addendum.
 - Smooth scrolling still uses the deprecated `CVDisplayLink`.
 - Shortcuts for plain keys are now one table, but they are still *stored* in per-module fields next to the flat
   `bindings` list, so `apps` filters on window/strip/system key shortcuts are not kept (see the 28 Nov addendum).

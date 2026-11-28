@@ -73,8 +73,11 @@ enum ShelfLayout {
         point.x >= frame.minX && point.x <= frame.maxX && point.y >= frame.minY && point.y <= frame.maxY
     }
 
+    /// The slack around the open tray before the pointer counts as having left it.
+    static let trayMargin: CGFloat = 12
+
     /// True while the pointer is in the tray, with a little slack so it doesn't close at the edge.
-    static func isInsideTray(_ point: CGPoint, tray: CGRect, margin: CGFloat = 12) -> Bool {
+    static func isInsideTray(_ point: CGPoint, tray: CGRect, margin: CGFloat = ShelfLayout.trayMargin) -> Bool {
         containsInclusive(tray.insetBy(dx: -margin, dy: -margin), point)
     }
 }
