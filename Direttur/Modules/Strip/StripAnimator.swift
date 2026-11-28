@@ -35,7 +35,7 @@ struct SpringCurve {
     }
 }
 
-/// Drives one glide at a time in step with the display: window moves, the strip and the overview's ring.
+/// Drives one glide at a time in step with the display: window moves, the strip and the overview's row.
 /// Main thread only.
 ///
 /// Starting a new glide while one is running keeps the running one's speed (when both say how far they
@@ -54,7 +54,7 @@ final class StripAnimator {
     /// Calls `frame` with the progress (0 to 1, a little below 0 at first when reversing) on every
     /// display frame, then `frame(1)` and `completion`.
     /// - Parameters:
-    ///   - distance: how far this glide goes, signed, in any unit (points, ring slots). A glide that
+    ///   - distance: how far this glide goes, signed, in any unit (points). A glide that
     ///     replaces a running one with a distance carries on at the same speed.
     ///   - initialVelocity: starting speed in progress per second, such as a released swipe. Wins over
     ///     the carried speed.

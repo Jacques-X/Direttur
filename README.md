@@ -73,7 +73,7 @@ Direttur/
     Windows/  WindowModule, WindowActions, WindowMover (AX), SnapCycle, QuitOnClose, snap zones
     Strip/    StripController (~1,800 lines: layout, focus, pinning, displays, gestures, persistence),
               StripModule, StripLayout/StripModel (pure), WindowWatcher (AXObserver), StripAnimator,
-              StripPersistence, StripDisplays, Swipe/ (private MultitouchSupport), Overview/ (circular view)
+              StripPersistence, StripDisplays, Swipe/ (private MultitouchSupport), Overview/ (zoomed-out strip view)
     Shelf/    ShelfController/View/Model/Store/Layout/Config, ShelfTerminal (SwiftTerm), ClipboardHistory
     Convert/  ConvertController/Ring/Formats, FileConverter, ImageEditor, MergeWindow, TextGrabber (OCR)
   Migration/  Karabiner / Rectangle / Mac Mouse Fix importers
@@ -413,21 +413,23 @@ once the strip lands on another app's window, the pinned window usually ends up 
 *Show pinned window* (⌃⌘⇧P, or **Show Pinned** in the menu) brings it properly to the front; press it
 again to go back to the strip window you were on. With several pinned windows it brings up the newest. You can drag and resize a pinned window freely. Press the shortcut again or close it to unpin. Pins are not remembered after quitting Direttur.
 
-#### Window overview (circular)
+#### Window overview
 
 Swipe up with three fingers (or press ⌃⌘↑ with the suggested shortcuts, or drag up with a Swipe the Strip mouse
-button) to see the strip windows as a circle with live previews; the selected window is at the top. With several
-displays that have a strip, **every display shows its own circle at once**, the keyboard goes to the display you
-were working on, and sideways swipes turn the ring under the pointer.
+button) to zoom out and see the strip itself from further away: one row per display, with the windows in strip
+order at their real relative sizes and positions, and live previews (refreshed about every 1.5 seconds). The
+windows fly from where they are to their place in the row. A faint outline shows what is on screen now, and the
+selected window has an accent border. With several displays that have a strip, **every display shows its own row
+at once**; the keyboard goes to the display you were working on, and sideways swipes move along the row under the
+pointer. A row that is too wide for the screen shrinks (down to a limit) and then pans to follow the selection.
 
-- Move a window to another display: drag its card off its ring onto the other display. A copy follows the pointer,
-  the target display lights up, and dropping puts the window on that display's strip at the nearest spot on its
-  ring. A display with no windows shows an empty ring you can drop onto. Dropping back on the same display just
-  reorders.
-
-- Rotate: swipe sideways, scroll, or ← / →. Jump to a window: click it, or press Return / Space.
-- Reorder: drag a window around the ring and drop it (⌘← / ⌘→ moves the selected window).
-- Close: swipe down, press Esc, or click the background.
+- Move along the strip: ← / →, swipe sideways or scroll. Jump to a window: click it, press Return / Space, or press
+  1–9 for the n-th window. The strip moves underneath while the chosen window flies to its real place.
+- Reorder: drag a window along the row and drop it (⌘← / ⌘→ moves the selected window one place).
+- Move a window to another display: drag its card off its row onto the other display. A copy follows the pointer,
+  the target display lights up, and dropping puts the window on that display's strip at the dropped position.
+  A display with no windows shows an empty note you can drop onto. Dropping back on the same display just reorders.
+- Close: swipe down, press Esc, or click the background; the windows fly back to where they were.
 - macOS also uses a three-finger swipe up for Mission Control and apps cannot cancel it. Turn it off in
   System Settings → Trackpad → More Gestures (or switch Direttur to four fingers).
 - Previews need the Screen Recording permission (relaunch Direttur after allowing). Without it, app icons
@@ -835,7 +837,7 @@ windows (via Accessibility) to match; `StripModule` is the event-bus consumer fo
 and mouse-up. Pure, unit-tested pieces: `StripLayout` (geometry), `StripModel` (ordering/focus),
 `SwipeTracker`, `OverviewLayout`. Other parts: `WindowWatcher` (AXObserver per app), `StripAnimator`,
 `StripPersistence` (saved layout and restore matching), `Swipe/` (private MultitouchSupport access and
-system-gesture conflict checks), `Overview/` (circular overview panel and ScreenCaptureKit previews).
+system-gesture conflict checks), `Overview/` (zoomed-out strip overview panel and ScreenCaptureKit previews).
 Config lives under `strip` in `config.json` (config version 3); see the user guide for behaviour.
 
 ---
@@ -1295,6 +1297,40 @@ shelf, toast and convert ring and defers constraint requests made mid-pass, whic
 - Now: without the permission, a toast once per launch, and System Settings › Screen Recording opens the
   first time ever (`UserDefaults` key `overviewOpenedScreenRecordingSettings`). Window-list and capture
   errors, and windows ScreenCaptureKit could not find, are logged under `strip`.
+
+### Addendum: overview becomes the zoomed-out strip — 28 November 2026 (not yet built or run)
+
+- **What changed.** The circle is gone. Each display's overview is now its strip seen from further away: one
+  horizontal row, windows in strip order at their real relative sizes and positions, all scaled by one factor.
+  `OverviewLayout` is pure and rewritten: `scale` (one viewport about 40 % of the panel's height, at most 0.5; shrinks
+  to fit the whole strip but not below 0.18, then the row pans), `rowOrigin`, `cardRect`, `viewportRect`, `pan(toReveal:)`,
+  `clampPan`, `insertionIndex(x:cardMidXs:)`, `nearest(toX:cardMidXs:)`, `relaid` (repacks slots in a new order, keeping
+  each window's place inside its slot, like `StripLayout`) and `revealOffset` (mirrors `StripLayout.offsetToReveal`).
+  `moved` stayed.
+- **Data.** `OverviewController.Item` carries `stripFrame`, `slotFrame` (unscrolled strip, relative to the display's
+  visible area), `liveFrame` (where the window is now, global AX) and `revealedFrame` (where it lands once selected,
+  using the same `offsetToReveal` call as `reveal(_:)`). `Display` carries `viewport`, `stripOffset`, `edgeInset`,
+  `slotGap` and `centerFocused`. `StripController.toggleOverview` fills them from `windowFrames`; `aspect` is gone.
+- **View.** `OverviewView` keeps `selectedIndex` and `pan` instead of a rotation. Cards are `CardLayer`s built at
+  their row size (picture, separate accent border layer, 20 pt app badge once the picture arrives, caption hidden on
+  cards under 90 pt). The viewport outline is a rounded layer behind them. Swipe and scroll move a virtual cursor along
+  the row; the selection is the card nearest to it, and releasing settles with `StripAnimator`. Dragging reorders by
+  the pointer's x against the other cards' middles. Keys: arrows, ⌘-arrows, Return/Enter/Space, Esc, 1-9.
+- **Motion.** Cards start over their real windows (`liveFrame`) and spring to the row (position and `transform.scale`);
+  on selection the chosen card springs to `revealedFrame` while the rest and the backdrop fade, then the panel
+  closes; Esc or a background click flies every card back to its `liveFrame`. `OverviewController.close(animated:exit:)`
+  takes `.fade`, `.dismiss` or `.select(key)`. After a reorder or a cross-display move the items' own live and
+  revealed frames are out of date, so the view works them out from the new layout (`layoutChanged`). Reduce Motion: fades only.
+- **Previews.** `StripController` refreshes thumbnails every 1.5 s (a main-run-loop `Timer`, stopped from
+  `overview.onClose`); `OverviewThumbnails` caps captures at 1600 px and skips a refresh while the last one is running.
+- **Files.** `Overview/OverviewController.swift`, `Overview/OverviewLayout.swift`, `Overview/OverviewThumbnails.swift`,
+  `StripController.swift`, `StripSettingsView.swift` (hint), `OverviewLayoutTests.swift` (rewritten). No new files.
+- **Check on a build.** The entrance (do cards start exactly over their windows, on every display, including windows
+  scrolled off to the side?); that the chosen card lands on the real window as the strip scrolls; that the viewport
+  outline matches the screen with and without "Center the focused window", screen-slot mode, maximized and own-screen
+  windows; a strip with many windows (row shrinks, then pans); reordering and ⌘-arrows, then selecting; dragging to
+  another display (sizes are scaled to the target display); previews refreshing; Reduce Motion.
+- **Not done.** No auto-pan while dragging a card near the panel edge.
 
 ---
 

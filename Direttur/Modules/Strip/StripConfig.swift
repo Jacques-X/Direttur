@@ -173,7 +173,7 @@ struct StripConfig: Codable, Equatable {
     var centerFocused: Bool = false
     /// Every window gets its own full-width screen on the strip (no gaps), and can be resized inside it.
     var screenPerWindow: Bool = true
-    /// A swipe up with the swipe finger count opens the circular window overview.
+    /// A swipe up with the swipe finger count opens the window overview.
     var overviewGesture: Bool = true
     var excludedBundleIds: [String] = []
     /// Stable display identifiers (see StripDisplays) where the strip is switched off.

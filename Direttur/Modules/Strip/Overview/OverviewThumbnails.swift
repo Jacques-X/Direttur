@@ -9,6 +9,8 @@ final class OverviewThumbnails: @unchecked Sendable {
     /// Latest picture per window key, so reopening the overview shows something immediately.
     private(set) var cache: [String: NSImage] = [:]
     private var toldAboutPermission = false
+    /// A refresh is still capturing. The overview refreshes every second or two, so a slow one must not pile up.
+    private var refreshing = false
     /// Set once System Settings has been opened for this, so it never opens by itself again.
     private static let openedSettingsKey = "overviewOpenedScreenRecordingSettings"
 
@@ -29,7 +31,8 @@ final class OverviewThumbnails: @unchecked Sendable {
             explainMissingPermission()
             return
         }
-        guard #available(macOS 14.0, *) else { return }
+        guard #available(macOS 14.0, *), !refreshing else { return }
+        refreshing = true
 
         var wanted: [CGWindowID: String] = [:]
         for target in targets { wanted[target.id] = target.key }
@@ -41,6 +44,7 @@ final class OverviewThumbnails: @unchecked Sendable {
                 content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             } catch {
                 Log.strip.error("Overview previews: window list failed: \(error.localizedDescription, privacy: .public)")
+                await MainActor.run { self?.refreshing = false }
                 return
             }
 
@@ -63,7 +67,7 @@ final class OverviewThumbnails: @unchecked Sendable {
                             let window = job.window
                             let filter = SCContentFilter(desktopIndependentWindow: window)
                             let configuration = SCStreamConfiguration()
-                            let pixelWidth = min(window.frame.width * 2, 1000)
+                            let pixelWidth = min(window.frame.width * 2, 1600)
                             configuration.width = max(1, Int(pixelWidth))
                             configuration.height = max(1, Int(pixelWidth * window.frame.height / window.frame.width))
                             configuration.showsCursor = false
@@ -85,6 +89,7 @@ final class OverviewThumbnails: @unchecked Sendable {
                     }
                 }
             }
+            await MainActor.run { self?.refreshing = false }
         }
     }
 

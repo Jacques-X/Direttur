@@ -95,6 +95,8 @@ final class StripController: WindowWatcherDelegate {
     private var activationWork: DispatchWorkItem?
     private let overview = OverviewController()
     private let thumbnails = OverviewThumbnails()
+    /// Refreshes the overview's previews while it is open.
+    private var overviewRefreshTimer: Timer?
 
     private var restorePlan: RestorePlan?
     /// The last layout of each display setup (see `StripSetups`), and the setup connected now.
@@ -196,6 +198,7 @@ final class StripController: WindowWatcherDelegate {
         overview.onSelect = { [weak self] key in self?.overviewSelected(key) }
         overview.onReorder = { [weak self] id, keys in self?.overviewReordered(id, keys) }
         overview.onMove = { [weak self] key, target, index in self?.overviewMoved(key, to: target, at: index) ?? false }
+        overview.onClose = { [weak self] in self?.stopOverviewRefresh() }
 
         updateSwipe()
     }
@@ -278,6 +281,7 @@ final class StripController: WindowWatcherDelegate {
         overview.onReorder = nil
         overview.onClose = nil
         overview.close(animated: false)
+        stopOverviewRefresh()
         for (center, token) in observers { center.removeObserver(token) }
         observers.removeAll()
 
@@ -1386,13 +1390,14 @@ final class StripController: WindowWatcherDelegate {
 
     // MARK: - Overview
 
-    /// Opens the overview on every display that has a strip (so windows can be dragged from one ring to
-    /// another), with the keyboard on the display you are working on.
+    /// Opens the overview on every display that has a strip: each shows its strip zoomed out, and windows
+    /// can be dragged from one display's row to another's. The keyboard goes to the display you are
+    /// working on.
     /// `onPointerDisplay`: a trackpad swipe, which (like sideways swipes and modifier-scrolling) means the
     /// display under the pointer, not wherever a window was last focused.
     private func toggleOverview(onPointerDisplay: Bool = false) {
         if overview.isOpen {
-            overview.close()
+            overview.close(exit: .dismiss)
             return
         }
         syncFocusFromSystem()
@@ -1400,29 +1405,68 @@ final class StripController: WindowWatcherDelegate {
         let keyID = pointerID ?? activeDisplayID()
 
         var displays: [OverviewController.Display] = []
-        var targets: [(key: String, id: CGWindowID)] = []
         for (id, strip) in strips.sorted(by: { $0.key < $1.key }) {
-            guard isEnabled(display: id), let screen = environment.screen(for: id) else { continue }
+            guard isEnabled(display: id), let screen = environment.screen(for: id), let g = geometry(id) else { continue }
+            let total = StripLayout.extents(fractions: strip.fractions, in: g).total
+            let visibleOffset = StripLayout.clamp(offset: rendered[id] ?? strip.offset, total: total, in: g)
+            // The strip unscrolled, where it is on screen now, and where it will be once each window is selected.
+            let slots = StripLayout.frames(fractions: strip.fractions, offset: 0, in: g)
+            let unscrolled = windowFrames(strip, offset: 0, in: g)
+            let live = windowFrames(strip, offset: visibleOffset, in: g)
+            func relative(_ frame: CGRect) -> CGRect { frame.offsetBy(dx: -g.viewport.minX, dy: -g.viewport.minY) }
+
             var items: [OverviewController.Item] = []
-            for item in strip.items {
+            var selected: Int?
+            for (index, item) in strip.items.enumerated() {
                 guard let window = tracked[item.key]?.window else { continue }
-                let size = window.frame?.size ?? CGSize(width: 1600, height: 1000)
+                // The same reveal as `reveal(_:)` does once this window is the focused one.
+                let revealOffset = StripLayout.offsetToReveal(
+                    index: index, fractions: strip.fractions, current: strip.offset,
+                    center: config.centerFocused, in: g)
+                if item.key == strip.focusedKey { selected = items.count }
                 items.append(OverviewController.Item(
                     key: item.key,
                     title: window.title.isEmpty ? item.title : window.title,
-                    aspect: size.width / max(1, size.height),
-                    icon: NSRunningApplication(processIdentifier: window.pid)?.icon))
-                if let number = OverviewThumbnails.windowNumber(forKey: item.key) {
-                    targets.append((item.key, number))
-                }
+                    icon: NSRunningApplication(processIdentifier: window.pid)?.icon,
+                    stripFrame: relative(unscrolled[index]),
+                    slotFrame: relative(slots[index]),
+                    liveFrame: live[index],
+                    revealedFrame: windowFrames(strip, offset: revealOffset, in: g)[index]))
             }
-            let selected = strip.focusedKey.flatMap { focused in items.firstIndex { $0.key == focused } } ?? 0
-            displays.append(OverviewController.Display(id: id, screen: screen, items: items, selected: selected))
+            displays.append(OverviewController.Display(
+                id: id, screen: screen, items: items, selected: selected ?? 0,
+                viewport: g.viewport, stripOffset: visibleOffset, edgeInset: g.edgeInset,
+                slotGap: g.slotGap, centerFocused: config.centerFocused))
         }
         guard displays.contains(where: { !$0.items.isEmpty }) else { return }
 
         overview.show(displays: displays, keyDisplayID: keyID, thumbnails: thumbnails.cache)
+        refreshOverviewThumbnails()
+        // Previews stay live while the overview is open.
+        overviewRefreshTimer?.invalidate()
+        let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in self?.refreshOverviewThumbnails() }
+        timer.tolerance = 0.3
+        RunLoop.main.add(timer, forMode: .common)
+        overviewRefreshTimer = timer
+    }
+
+    /// Captures a fresh picture of every window in an enabled strip and hands it to the overview.
+    private func refreshOverviewThumbnails() {
+        guard overview.isOpen else { return }
+        var targets: [(key: String, id: CGWindowID)] = []
+        for (id, strip) in strips where isEnabled(display: id) {
+            for item in strip.items where tracked[item.key]?.window != nil {
+                if let number = OverviewThumbnails.windowNumber(forKey: item.key) {
+                    targets.append((item.key, number))
+                }
+            }
+        }
         thumbnails.refresh(targets) { [weak self] key, image in self?.overview.setThumbnail(image, for: key) }
+    }
+
+    private func stopOverviewRefresh() {
+        overviewRefreshTimer?.invalidate()
+        overviewRefreshTimer = nil
     }
 
     /// The user picked a window in the overview: bring the strip to it.
@@ -1451,7 +1495,7 @@ final class StripController: WindowWatcherDelegate {
         persistSoon()
     }
 
-    /// A window was dragged from one display's ring to another's: it joins that display's strip at the
+    /// A window was dragged from one display's row to another's: it joins that display's strip at the
     /// dropped position. Returns false when it cannot (the strip is off there, or the window is gone).
     private func overviewMoved(_ key: String, to target: String, at index: Int) -> Bool {
         guard let hit = stripContaining(key), hit.id != target,
@@ -1517,12 +1561,12 @@ final class StripController: WindowWatcherDelegate {
         guard isRunning, !EventBus.shared.isPausedNow else { return }
         let sign: CGFloat = config.swipe.invertDirection ? -1 : 1
 
-        // While the overview is open the swipe turns the ring instead of scrolling the strip.
+        // While the overview is open the swipe moves along its row instead of scrolling the strip.
         if overview.isOpen {
             switch event {
             case .moved(let dx): overview.swipeMoved(dx: config.swipe.invertDirection ? -dx : dx)
             case .ended(let velocity): overview.swipeEnded(velocity: config.swipe.invertDirection ? -velocity : velocity)
-            case .vertical(let up): if !up { overview.close() }
+            case .vertical(let up): if !up { overview.close(exit: .dismiss) }
             case .began: break
             }
             return

@@ -3,83 +3,192 @@ import XCTest
 
 final class OverviewLayoutTests: XCTestCase {
 
-    private let size = CGSize(width: 1000, height: 800)
+    private let panel = CGSize(width: 1600, height: 1000)
+    private let viewport = CGSize(width: 1500, height: 900)
 
-    func testSelectedSlotIsAtTheTopAndLarger() {
-        let slot = OverviewLayout.slot(index: 0, count: 4, rotation: 0, in: size)
-        XCTAssertEqual(slot.center.x, 500, accuracy: 0.001)
-        XCTAssertEqual(slot.center.y, 136, accuracy: 0.001)   // 400 - 0.33 * 800
-        XCTAssertEqual(slot.scale, 1.15, accuracy: 0.001)
-        XCTAssertEqual(slot.alpha, 1, accuracy: 0.001)
+    // MARK: Scale
+
+    func testScaleAimsForFortyPercentOfPanelHeight() {
+        // 0.4 * 1000 / 900, and a strip of one viewport fits.
+        let s = OverviewLayout.scale(stripWidth: 1500, viewportSize: viewport, panelSize: panel)
+        XCTAssertEqual(s, 400.0 / 900.0, accuracy: 0.0001)
     }
 
-    func testOppositeSlotIsAtTheBottomAndNormalSize() {
-        let opposite = OverviewLayout.slot(index: 2, count: 4, rotation: 0, in: size)
-        XCTAssertEqual(opposite.center.x, 500, accuracy: 0.001)
-        XCTAssertEqual(opposite.center.y, 664, accuracy: 0.001)
-        XCTAssertEqual(opposite.scale, 1, accuracy: 0.001)
+    func testScaleIsCappedAtHalf() {
+        let small = CGSize(width: 800, height: 400)
+        let s = OverviewLayout.scale(stripWidth: 800, viewportSize: small, panelSize: panel)
+        XCTAssertEqual(s, 0.5, accuracy: 0.0001)
     }
 
-    func testAllSlotsLieOnTheSameCircle() {
-        let r = OverviewLayout.radius(in: size)
-        for index in 0..<5 {
-            let c = OverviewLayout.slot(index: index, count: 5, rotation: 0.3, in: size).center
-            XCTAssertEqual(hypot(c.x - 500, c.y - 400), r, accuracy: 0.001)
-        }
+    func testScaleShrinksToFitAWideStrip() {
+        let width: CGFloat = 4500
+        let s = OverviewLayout.scale(stripWidth: width, viewportSize: viewport, panelSize: panel)
+        XCTAssertEqual(s, (1600 - 96) / 4500, accuracy: 0.0001)
+        XCTAssertLessThanOrEqual(width * s, 1600 - 96 + 0.001)
     }
 
-    func testRotationBringsNextItemToTheFront() {
-        let slot = OverviewLayout.slot(index: 1, count: 4, rotation: 1, in: size)
-        XCTAssertEqual(slot.center.x, 500, accuracy: 0.001)
-        XCTAssertEqual(slot.scale, 1.15, accuracy: 0.001)
+    func testScaleNeverGoesBelowTheMinimum() {
+        let s = OverviewLayout.scale(stripWidth: 40_000, viewportSize: viewport, panelSize: panel)
+        XCTAssertEqual(s, OverviewLayout.minScale, accuracy: 0.0001)
     }
 
-    func testFrontIndexWrapsAroundNegativeRotation() {
-        XCTAssertEqual(OverviewLayout.frontIndex(rotation: -0.6, count: 4), 3)
-        XCTAssertEqual(OverviewLayout.frontIndex(rotation: 4.2, count: 4), 0)
+    // MARK: Placement
+
+    func testRowIsCentredWhenItFits() {
+        let s: CGFloat = 0.4
+        let origin = OverviewLayout.rowOrigin(stripWidth: 1500, viewportSize: viewport, scale: s, panelSize: panel)
+        XCTAssertEqual(origin.x, (1600 - 600) / 2, accuracy: 0.001)
+        XCTAssertEqual(origin.y, (1000 - 360) / 2, accuracy: 0.001)
     }
 
-    func testShortestRotationToFront() {
-        XCTAssertEqual(OverviewLayout.rotation(toFront: 3, from: 0.2, count: 4), -1, accuracy: 0.001)
-        XCTAssertEqual(OverviewLayout.rotation(toFront: 1, from: 0.2, count: 4), 1, accuracy: 0.001)
+    func testRowStartsAtTheMarginWhenItOverflows() {
+        let origin = OverviewLayout.rowOrigin(stripWidth: 40_000, viewportSize: viewport,
+                                              scale: OverviewLayout.minScale, panelSize: panel)
+        XCTAssertEqual(origin.x, OverviewLayout.margin, accuracy: 0.001)
     }
 
-    func testNearestSlotFindsTheFrontCard() {
-        let front = OverviewLayout.slot(index: 0, count: 5, rotation: 0, in: size).center
-        XCTAssertEqual(OverviewLayout.nearestSlot(to: front, count: 5, rotation: 0, in: size), 0)
+    func testCardRectScalesAndPans() {
+        let frame = CGRect(x: 100, y: 20, width: 700, height: 860)
+        let rect = OverviewLayout.cardRect(stripFrame: frame, scale: 0.5, pan: 30, rowOrigin: CGPoint(x: 48, y: 200))
+        XCTAssertEqual(rect, CGRect(x: 48 + 50 - 30, y: 210, width: 350, height: 430))
     }
 
-    func testMovedKeepsOthersInOrder() {
+    func testViewportRectFollowsTheOffset() {
+        let rect = OverviewLayout.viewportRect(offset: 400, viewportSize: viewport, scale: 0.4, pan: 0,
+                                               rowOrigin: CGPoint(x: 100, y: 300))
+        XCTAssertEqual(rect, CGRect(x: 260, y: 300, width: 600, height: 360))
+    }
+
+    // MARK: Panning
+
+    func testNoPanWhenTheRowFits() {
+        XCTAssertEqual(OverviewLayout.maxPan(stripWidth: 1500, scale: 0.4, panelWidth: 1600), 0)
+        XCTAssertEqual(OverviewLayout.clampPan(200, stripWidth: 1500, scale: 0.4, panelWidth: 1600), 0)
+    }
+
+    func testPanOverflowAndClamp() {
+        // 6000 * 0.2 = 1200 against 1504 available: fits. 9000 * 0.2 = 1800: overflows by 296.
+        XCTAssertEqual(OverviewLayout.maxPan(stripWidth: 9000, scale: 0.2, panelWidth: 1600), 296, accuracy: 0.001)
+        XCTAssertEqual(OverviewLayout.clampPan(500, stripWidth: 9000, scale: 0.2, panelWidth: 1600), 296, accuracy: 0.001)
+        XCTAssertEqual(OverviewLayout.clampPan(-5, stripWidth: 9000, scale: 0.2, panelWidth: 1600), 0)
+    }
+
+    func testSelectedCardIsRevealedInsideTheMargins() {
+        let stripWidth: CGFloat = 9000
+        let scale: CGFloat = 0.2
+        let origin = OverviewLayout.rowOrigin(stripWidth: stripWidth, viewportSize: viewport, scale: scale, panelSize: panel)
+        let last = CGRect(x: 8200, y: 20, width: 800, height: 860)
+        let pan = OverviewLayout.pan(toReveal: last, current: 0, stripWidth: stripWidth, scale: scale, panelWidth: 1600)
+        let rect = OverviewLayout.cardRect(stripFrame: last, scale: scale, pan: pan, rowOrigin: origin)
+        XCTAssertGreaterThanOrEqual(rect.minX, OverviewLayout.margin - 0.001)
+        XCTAssertLessThanOrEqual(rect.maxX, 1600 - OverviewLayout.margin + 0.001)
+    }
+
+    func testRevealingAVisibleCardDoesNotPan() {
+        let first = CGRect(x: 0, y: 20, width: 800, height: 860)
+        XCTAssertEqual(OverviewLayout.pan(toReveal: first, current: 0, stripWidth: 9000, scale: 0.2, panelWidth: 1600), 0)
+        let pan = OverviewLayout.pan(toReveal: first, current: 100, stripWidth: 9000, scale: 0.2, panelWidth: 1600)
+        XCTAssertEqual(pan, 0, accuracy: 0.001)
+    }
+
+    // MARK: Order
+
+    func testInsertionIndexCountsCardsLeftOfThePointer() {
+        let mids: [CGFloat] = [100, 300, 500]
+        XCTAssertEqual(OverviewLayout.insertionIndex(x: 0, cardMidXs: mids), 0)
+        XCTAssertEqual(OverviewLayout.insertionIndex(x: 350, cardMidXs: mids), 2)
+        XCTAssertEqual(OverviewLayout.insertionIndex(x: 900, cardMidXs: mids), 3)
+        XCTAssertEqual(OverviewLayout.insertionIndex(x: 10, cardMidXs: []), 0)
+    }
+
+    func testNearestPicksTheClosestMiddle() {
+        let mids: [CGFloat] = [100, 300, 500]
+        XCTAssertEqual(OverviewLayout.nearest(toX: 260, cardMidXs: mids), 1)
+        XCTAssertEqual(OverviewLayout.nearest(toX: -50, cardMidXs: mids), 0)
+        XCTAssertEqual(OverviewLayout.nearest(toX: 5000, cardMidXs: mids), 2)
+        XCTAssertEqual(OverviewLayout.nearest(toX: 5, cardMidXs: []), 0)
+    }
+
+    func testMovedKeepsTheOthersInOrder() {
         XCTAssertEqual(OverviewLayout.moved(["a", "b", "c"], key: "a", to: 2), ["b", "c", "a"])
         XCTAssertEqual(OverviewLayout.moved(["a", "b", "c"], key: "c", to: 0), ["c", "a", "b"])
         XCTAssertEqual(OverviewLayout.moved(["a", "b"], key: "z", to: 0), ["a", "b"])
     }
 
-    func testCardSizeKeepsAspectInsideBox() {
-        let wide = OverviewLayout.cardSize(aspect: 2, count: 5, in: size)
-        XCTAssertEqual(wide.width / wide.height, 2, accuracy: 0.001)
-        let box = OverviewLayout.cardBox(count: 5, in: size)
-        XCTAssertLessThanOrEqual(wide.width, box.width + 0.001)
-        XCTAssertLessThanOrEqual(wide.height, box.height + 0.001)
+    // MARK: Repacking
+
+    /// Three windows on a 940-wide viewport with 10 padding and 10 gap: slots 400, 200 and 300 wide.
+    private func sample() -> (slots: [String: CGRect], frames: [String: CGRect]) {
+        let slots: [String: CGRect] = [
+            "a": CGRect(x: 10, y: 10, width: 400, height: 780),
+            "b": CGRect(x: 420, y: 10, width: 200, height: 780),
+            "c": CGRect(x: 630, y: 10, width: 300, height: 780),
+        ]
+        var frames = slots
+        // "c" is narrower than its slot and sits 50 points in from its left edge.
+        frames["c"] = CGRect(x: 680, y: 10, width: 200, height: 780)
+        return (slots, frames)
     }
 
-    func testCardsShrinkSoManyWindowsStillFitTheRing() {
-        let few = OverviewLayout.cardBox(count: 3, in: size)
-        let many = OverviewLayout.cardBox(count: 10, in: size)
-        XCTAssertLessThan(many.width, few.width)
-    }
-
-    func testFiveCardsNeverOverlapAndStayOnScreen() {
-        let n = 5
-        let box = OverviewLayout.cardBox(count: n, in: size)
-        let slots = (0..<n).map { OverviewLayout.slot(index: $0, count: n, rotation: 0, in: size) }
-        let rects = slots.map {
-            CGRect(x: $0.center.x - box.width * $0.scale / 2, y: $0.center.y - box.height * $0.scale / 2,
-                   width: box.width * $0.scale, height: box.height * $0.scale)
+    func testRelaidInTheSameOrderChangesNothing() {
+        let (slots, frames) = sample()
+        let row = OverviewLayout.relaid(slots: slots, frames: frames, order: ["a", "b", "c"], gap: 10,
+                                        edgeInset: 10, viewportWidth: 940)
+        for key in ["a", "b", "c"] {
+            XCTAssertEqual(row.placed[key]?.slot, slots[key])
+            XCTAssertEqual(row.placed[key]?.frame, frames[key])
         }
-        for i in 0..<n {
-            XCTAssertTrue(CGRect(origin: .zero, size: size).contains(rects[i]))
-            for j in (i + 1)..<n { XCTAssertFalse(rects[i].intersects(rects[j]), "cards \(i) and \(j) overlap") }
+        XCTAssertEqual(row.stripWidth, 940)
+    }
+
+    func testRelaidPacksSlotsInTheNewOrderAndKeepsWidths() {
+        let (slots, frames) = sample()
+        let row = OverviewLayout.relaid(slots: slots, frames: frames, order: ["c", "a", "b"], gap: 10,
+                                        edgeInset: 10, viewportWidth: 940)
+        XCTAssertEqual(row.placed["c"]?.slot, CGRect(x: 10, y: 10, width: 300, height: 780))
+        XCTAssertEqual(row.placed["a"]?.slot, CGRect(x: 320, y: 10, width: 400, height: 780))
+        XCTAssertEqual(row.placed["b"]?.slot, CGRect(x: 730, y: 10, width: 200, height: 780))
+        // The window keeps its place inside its slot: 50 points in from the left.
+        XCTAssertEqual(row.placed["c"]?.frame, CGRect(x: 60, y: 10, width: 200, height: 780))
+        for key in ["a", "b", "c"] {
+            XCTAssertEqual(row.placed[key]?.frame.width, frames[key]?.width)
+        }
+    }
+
+    func testRelaidCentresAShortRow() {
+        let slots = ["a": CGRect(x: 10, y: 10, width: 300, height: 780)]
+        let row = OverviewLayout.relaid(slots: slots, frames: slots, order: ["a"], gap: 10, edgeInset: 10,
+                                        viewportWidth: 1000)
+        XCTAssertEqual(row.placed["a"]?.slot.minX ?? 0, 350, accuracy: 0.001)
+    }
+
+    func testRelaidOverflowStartsAtTheInsetAndWidensTheStrip() {
+        var slots: [String: CGRect] = [:]
+        var order: [String] = []
+        for i in 0..<4 {
+            slots["w\(i)"] = CGRect(x: 0, y: 10, width: 600, height: 780)
+            order.append("w\(i)")
+        }
+        let row = OverviewLayout.relaid(slots: slots, frames: slots, order: order, gap: 10, edgeInset: 10,
+                                        viewportWidth: 1000)
+        XCTAssertEqual(row.placed["w0"]?.slot.minX, 10)
+        XCTAssertEqual(row.placed["w3"]?.slot.minX, 10 + 3 * 610)
+        XCTAssertEqual(row.stripWidth, 4 * 600 + 3 * 10 + 20)
+    }
+
+    func testRevealOffsetMatchesStripLayout() {
+        let fractions = [0.5, 0.5, 0.5, 0.5]
+        let g = StripLayout.Geometry(viewport: CGRect(x: 0, y: 0, width: 1000, height: 800), padding: 10, gap: 10)
+        let e = StripLayout.extents(fractions: fractions, in: g)
+        let frames = StripLayout.frames(fractions: fractions, offset: 0, in: g)
+        let stripWidth = max(1000, e.total + 20)
+        for center in [false, true] {
+            for index in 0..<4 {
+                let expected = StripLayout.offsetToReveal(index: index, fractions: fractions, current: 0, center: center, in: g)
+                let actual = OverviewLayout.revealOffset(slot: frames[index], current: 0, viewportWidth: 1000,
+                                                         edgeInset: 10, stripWidth: stripWidth, center: center)
+                XCTAssertEqual(actual, expected, accuracy: 0.001, "index \(index) center \(center)")
+            }
         }
     }
 }
