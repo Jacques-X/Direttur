@@ -37,6 +37,16 @@ final class KeyboardModule: EventConsumer {
         guard config.enabled else { return Unmanaged.passUnretained(event) }
         guard let profile = config.currentProfile else { return Unmanaged.passUnretained(event) }
 
+        // 0. A key-up or repeat follows what its key-down did, whichever app is in front now:
+        //    ask every per-app remapper first (the front app may have changed since the down).
+        if type == .keyUp || (type == .keyDown && event.isAutorepeat) {
+            for remapper in appSpecificRemappers.values {
+                if let followed = remapper.applyHeld(event: event) {
+                    return Unmanaged.passUnretained(followed)
+                }
+            }
+        }
+
         // 1. App-specific remaps
         if let bundleId = AppFilter.frontmostBundleID() {
             for rules in profile.appSpecific where AppFilter.matches(bundleId: bundleId, pattern: rules.appBundleId) {
@@ -63,6 +73,10 @@ final class KeyboardModule: EventConsumer {
 
     func inputSuspended() {
         complexEngine.releaseActiveHolds()
+        // Remapped keys still down get their key-up now, rather than staying stuck down.
+        remapper.releaseHeldKeys()
+        let remappers = lock.withLock { Array(appSpecificRemappers.values) }
+        for remapper in remappers { remapper.releaseHeldKeys() }
     }
 
     // MARK: - Private
@@ -87,6 +101,12 @@ final class KeyboardModule: EventConsumer {
             r.update(remaps: prepared(rules.simpleRemaps))
             newRemappers[rules.id] = r
         }
-        lock.withLock { appSpecificRemappers = newRemappers }
+        // The replaced remappers may still hold keys down: release them, don't forget them.
+        let replaced = lock.withLock { () -> [KeyRemapper] in
+            let old = Array(appSpecificRemappers.values)
+            appSpecificRemappers = newRemappers
+            return old
+        }
+        for old in replaced { old.releaseHeldKeys() }
     }
 }

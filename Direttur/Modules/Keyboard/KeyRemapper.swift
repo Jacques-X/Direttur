@@ -2,12 +2,28 @@ import CoreGraphics
 import Foundation
 
 /// Handles stateless one-to-one key substitutions.
+///
+/// Rule: a key-up (and an autorepeat) always follows what its key-down did, whatever the front app,
+/// modifiers or settings are by then. A key-up whose down was not remapped is never remapped.
 final class KeyRemapper {
 
+    /// Sends a synthetic key event to the system (posted to the HID tap; safe from any thread).
+    typealias KeyPoster = (_ keyCode: CGKeyCode, _ flags: CGEventFlags, _ isDown: Bool) -> Void
+
+    static let defaultPoster: KeyPoster = { keyCode, flags, isDown in
+        EventBus.inject(keyCode: keyCode, flags: flags, isDown: isDown)
+    }
+
     // `remaps` is written from the main thread (update) and read from the tap thread;
-    // `activeDownRemaps` is mutated from the tap thread and cleared from main. Both
-    // are guarded by `lock`.
+    // `activeDownRemaps` is mutated from the tap thread and taken from main (update) or the
+    // input thread (releaseHeldKeys). All are guarded by `lock`; key-ups for released keys are
+    // posted after the lock is dropped.
     private let lock = NSLock()
+    private let post: KeyPoster
+
+    init(post: @escaping KeyPoster = KeyRemapper.defaultPoster) {
+        self.post = post
+    }
 
     /// A remap with its key codes and modifier flags worked out once, when the settings change,
     /// instead of by name on every keystroke.
@@ -21,19 +37,56 @@ final class KeyRemapper {
 
     /// Keys that are currently held down in remapped form, keyed by the ORIGINAL keycode.
     /// Needed so the key-up is remapped identically even if the user released the
-    /// modifiers before the key itself — otherwise the substituted key gets stuck down
+    /// modifiers before the key itself, or the front app changed (so a different per-app
+    /// remapper is consulted) — otherwise the substituted key gets stuck down
     /// (the app saw "to"-down but would receive "from"-up).
     private var activeDownRemaps: [CGKeyCode: Compiled] = [:]
 
     func update(remaps: [SimpleRemap]) {
-        lock.withLock {
+        let held = lock.withLock { () -> [Compiled] in
             self.remaps = remaps.filter { $0.enabled }.map {
                 Compiled(fromCode: $0.from.keyCode,
                          fromFlags: $0.from.cgFlags.intersection(.standardModifiers),
                          toCode: $0.to.keyCode,
                          toFlags: $0.to.cgFlags.intersection(.standardModifiers))
             }
-            activeDownRemaps = [:]
+            return takeActive()
+        }
+        // Keys still down in remapped form are let go, not forgotten.
+        release(held)
+    }
+
+    /// Posts the key-up of every remapped key that is still down and forgets them. For when input
+    /// is suspended or the settings are replaced. Thread-safe.
+    func releaseHeldKeys() {
+        release(lock.withLock { takeActive() })
+    }
+
+    /// Caller holds `lock`.
+    private func takeActive() -> [Compiled] {
+        let held = Array(activeDownRemaps.values)
+        activeDownRemaps = [:]
+        return held
+    }
+
+    private func release(_ held: [Compiled]) {
+        for remap in held { post(remap.toCode, remap.toFlags, false) }
+    }
+
+    /// Only the "follow the key-down" part of `apply`: a key-up, or an autorepeat, of a key this
+    /// remapper turned into another key. nil if this remapper is not holding that key. Called for
+    /// every remapper before any matching, so the front app does not matter.
+    func applyHeld(event: CGEvent) -> CGEvent? {
+        let keyCode = event.keyCode
+        switch event.type {
+        case .keyUp:
+            guard let remap = lock.withLock({ activeDownRemaps.removeValue(forKey: keyCode) }) else { return nil }
+            return substitute(remap, into: event, flags: event.flags)
+        case .keyDown where event.isAutorepeat:
+            guard let remap = lock.withLock({ activeDownRemaps[keyCode] }) else { return nil }
+            return substitute(remap, into: event, flags: event.flags)
+        default:
+            return nil
         }
     }
 
@@ -43,11 +96,12 @@ final class KeyRemapper {
         let flags = event.flags
         let type = event.type
 
-        // Key-up of a key whose key-down we remapped: apply the SAME substitution
-        // unconditionally, ignoring current modifier state.
-        if type == .keyUp, let remap = lock.withLock({ activeDownRemaps.removeValue(forKey: keyCode) }) {
-            return substitute(remap, into: event, flags: flags)
-        }
+        // Key-up (or repeat) of a key whose key-down we remapped: the SAME substitution,
+        // ignoring current modifier state.
+        if let followed = applyHeld(event: event) { return followed }
+        // A key-up, or an autorepeat, of a key whose down was NOT remapped is never remapped now
+        // (the down may have happened in another app, or before the rule existed).
+        if type == .keyUp || (type == .keyDown && event.isAutorepeat) { return nil }
 
         let remapsSnapshot = lock.withLock { remaps }
         for remap in remapsSnapshot {

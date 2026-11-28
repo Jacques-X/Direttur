@@ -1,0 +1,93 @@
+name: Build and test
+
+# Builds Direttur and runs DiretturTests on every push and pull request.
+#
+# Needs two checkouts side by side, because project.yml refers to XToolsKit as `../XToolsKit`:
+#   <workspace>/Direttur    this repository
+#   <workspace>/XToolsKit   github.com/Jacques-X/XToolsKit (must be pushed there)
+# If XToolsKit is private, save a fine-grained token with read access to it as the repository
+# secret XTOOLSKIT_TOKEN. Without the secret the workflow falls back to the default token, which
+# can only read this repository.
+#
+# Signing: the project is signed with a development team and "Apple Development" locally. CI has
+# no certificates, so signing is switched off with build settings on the command line (project.yml
+# is not changed). The entitlements file is empty, so nothing needs a signed app; the test bundle
+# loads into the unsigned Direttur.app host (TEST_HOST). Hardened runtime stays on in project.yml
+# but has no effect on an unsigned build.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Check out Direttur
+        uses: actions/checkout@v4
+        with:
+          path: Direttur
+
+      - name: Check out XToolsKit
+        uses: actions/checkout@v4
+        with:
+          repository: Jacques-X/XToolsKit
+          path: XToolsKit
+          token: ${{ secrets.XTOOLSKIT_TOKEN || github.token }}
+
+      - name: Select the newest Xcode 16
+        run: |
+          # SwiftTerm needs Swift 6 tools (Xcode 16+). Code for macOS 26 is behind #if compiler(>=6.2).
+          XCODE=$(ls -d /Applications/Xcode_16*.app | sort -V | tail -n 1)
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Install tools
+        run: brew install xcodegen xcbeautify
+
+      - name: Generate the Xcode project
+        working-directory: Direttur
+        run: xcodegen generate
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            Direttur/build/DerivedData/SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('Direttur/Direttur.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'Direttur/project.yml') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: Test
+        working-directory: Direttur
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project Direttur.xcodeproj \
+            -scheme Direttur \
+            -destination 'platform=macOS' \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            | xcbeautify --renderer github-actions
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TestResults
+          path: Direttur/build/TestResults.xcresult
+          if-no-files-found: ignore

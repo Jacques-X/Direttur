@@ -27,14 +27,35 @@ final class ComplexModificationEngine {
 
     private let stateStore = ModificationStateStore()
     // Input-thread only.
-    private var recentKeys: [(combo: HotkeyParser.Combo, at: Date)] = []
+    /// Key-downs held back because they could be the start of a configured sequence.
+    private struct HeldKey {
+        let keyCode: CGKeyCode
+        let flags: CGEventFlags
+        let combo: HotkeyParser.Combo
+        let at: TimeInterval
+        /// The physical key-up has already arrived (and was swallowed with the key-down).
+        var released: Bool
+    }
+    private var heldKeys: [HeldKey] = []
+    /// Keys whose key-down was swallowed for good (a completed sequence): their key-up and
+    /// autorepeats are swallowed too, so the app never sees an unmatched key-up.
+    private var suppressedKeys: Set<CGKeyCode> = []
+    /// Changes whenever `heldKeys` changes, so a sequence timeout left over from an earlier state does nothing.
+    private var sequenceGeneration: UInt64 = 0
+    /// Hands out a new number for every tap-hold press (see `TapHoldState.generation`).
+    private var holdGeneration: UInt64 = 0
 
     private let scheduler: InputScheduling
     private let inject: KeyInjector
+    /// Monotonic seconds (not wall-clock: unaffected by clock changes). Replaced in tests.
+    private let now: () -> TimeInterval
 
-    init(scheduler: InputScheduling = InputThread.shared, inject: @escaping KeyInjector = ComplexModificationEngine.defaultInjector) {
+    init(scheduler: InputScheduling = InputThread.shared,
+         inject: @escaping KeyInjector = ComplexModificationEngine.defaultInjector,
+         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.scheduler = scheduler
         self.inject = inject
+        self.now = now
     }
 
     func update(rules: [ComplexModification]) {
@@ -46,7 +67,6 @@ final class ComplexModificationEngine {
         // A rule that was removed or changed must not leave its hold modifier stuck down.
         scheduler.perform { [weak self] in
             self?.releaseActiveHolds(rules: previous)
-            self?.recentKeys.removeAll()
         }
     }
 
@@ -57,6 +77,9 @@ final class ComplexModificationEngine {
     }
 
     private func releaseActiveHolds(rules: [ComplexModification]) {
+        // Typed keys held back for a sequence are not lost: send them on.
+        flushHeldKeys(proxy: nil)
+        suppressedKeys.removeAll()
         for rule in rules where rule.type == .tapHold {
             if case .holdActive = stateStore.state(for: rule.id).phase, let hold = rule.hold {
                 inject(hold.keyCode, [], false, nil)
@@ -92,6 +115,15 @@ final class ComplexModificationEngine {
         // and must not pollute sequence detection. Suppress repeats of a key whose
         // original down we swallowed; pass everything else through (with hold flags).
         if event.isAutorepeat {
+            // Repeat of a key held back for a sequence: the key is being held down, so it is not
+            // a sequence. Send the held keys on (the key's own down is among them) and drop this
+            // repeat; later repeats find no held key and pass through.
+            if heldKeys.contains(where: { $0.keyCode == keyCode && !$0.released }) {
+                flushHeldKeys(proxy: proxy)
+                return nil
+            }
+            // Repeat of a key whose down was swallowed by a completed sequence.
+            if suppressedKeys.contains(keyCode) { return nil }
             for rule in rules where rule.type == .tapHold && rule.from.keyCode == keyCode {
                 switch stateStore.state(for: rule.id).phase {
                 case .pendingDecision, .holdActive:
@@ -103,8 +135,24 @@ final class ComplexModificationEngine {
             return applyingActiveHoldFlags(to: event, rules: rules)
         }
 
-        if handleSequence(proxy: proxy, event: event, rules: rules) {
+        switch handleSequence(proxy: proxy, event: event, rules: rules) {
+        case .swallowed:
             return nil
+        case .passThrough:
+            break
+        case .passThroughAfterReplay:
+            // Held keys were just sent on, but injected events are delivered AFTER the event being
+            // handled, so passing this key through would type it before them. A plain typing key
+            // is sent again behind them instead. Shortcuts and tap-hold keys pass through as they
+            // are (they would break if re-sent); there the order can invert, which only matters
+            // for the sequence key typed a moment earlier.
+            let typing = !event.flags.contains(.maskCommand) && !event.flags.contains(.maskControl)
+                && !event.flags.contains(.maskAlternate)
+            if typing && !involvesTapHold(keyCode: keyCode, rules: rules) {
+                let flags = applyingActiveHoldFlags(to: event, rules: rules).flags
+                inject(keyCode, flags, true, proxy)
+                return nil
+            }
         }
 
         // Check if any pending tap-hold is in progress; if so, a second key means "hold".
@@ -131,12 +179,14 @@ final class ComplexModificationEngine {
             guard combo.matches(event: event) else { continue }
 
             var state = stateStore.state(for: rule.id)
-            state.phase = .pendingDecision(downAt: Date())
+            holdGeneration &+= 1
+            state.phase = .pendingDecision(downAt: now())
             state.otherKeyPressedWhilePending = false
+            state.generation = holdGeneration
             stateStore.setState(state, for: rule.id)
 
             // Suppress the original key-down; we'll decide what to emit on key-up or timeout
-            scheduleHoldTimer(for: rule)
+            scheduleHoldTimer(for: rule, generation: holdGeneration)
             return nil
         }
 
@@ -153,6 +203,14 @@ final class ComplexModificationEngine {
     private func handleKeyUp(proxy: CGEventTapProxy, event: CGEvent, rules: [ComplexModification]) -> CGEvent? {
         let keyCode = event.keyCode
 
+        // A key held back for a sequence: remember that it was released (it is sent as down + up
+        // if the sequence fails). A key dropped by a completed sequence: its up goes with it.
+        if let index = heldKeys.lastIndex(where: { $0.keyCode == keyCode && !$0.released }) {
+            heldKeys[index].released = true
+            return nil
+        }
+        if suppressedKeys.remove(keyCode) != nil { return nil }
+
         for rule in rules where rule.type == .tapHold {
             guard rule.from.keyCode == keyCode else { continue }
             var state = stateStore.state(for: rule.id)
@@ -160,7 +218,7 @@ final class ComplexModificationEngine {
             switch state.phase {
             case .pendingDecision(let downAt):
                 // Key released before timer fired and no other key was pressed → TAP
-                let elapsed = Date().timeIntervalSince(downAt) * 1000
+                let elapsed = (now() - downAt) * 1000
                 let threshold = Double(rule.tapThresholdMs)
 
                 if elapsed < threshold && !state.otherKeyPressedWhilePending {
@@ -205,10 +263,12 @@ final class ComplexModificationEngine {
             let isDown = event.flags.contains(flag)
             var state = stateStore.state(for: rule.id)
             if isDown, case .idle = state.phase {
-                state.phase = .pendingDecision(downAt: Date())
+                holdGeneration &+= 1
+                state.phase = .pendingDecision(downAt: now())
                 state.otherKeyPressedWhilePending = false
+                state.generation = holdGeneration
                 stateStore.setState(state, for: rule.id)
-                scheduleHoldTimer(for: rule)
+                scheduleHoldTimer(for: rule, generation: holdGeneration)
                 return nil
             }
             if !isDown {
@@ -222,7 +282,7 @@ final class ComplexModificationEngine {
         var state = initialState
         switch state.phase {
         case .pendingDecision(let downAt):
-            let elapsed = Date().timeIntervalSince(downAt) * 1000
+            let elapsed = (now() - downAt) * 1000
             if elapsed < Double(rule.tapThresholdMs), !state.otherKeyPressedWhilePending, let tap = rule.tap {
                 // Still inside the callback — proxy is valid
                 inject(tap.keyCode, tap.cgFlags, true, proxy)
@@ -242,37 +302,128 @@ final class ComplexModificationEngine {
         return nil
     }
 
-    private func handleSequence(proxy: CGEventTapProxy, event: CGEvent, rules: [ComplexModification]) -> Bool {
-        let now = Date()
-        let longestWindow = Double(rules.compactMap(\.sequenceWindowMs).max() ?? 750) / 1000
-        recentKeys = recentKeys.filter { now.timeIntervalSince($0.at) <= longestWindow }
-        recentKeys.append((HotkeyParser.Combo(event: event), now))
+    // MARK: - Key sequences
 
-        for rule in rules where rule.type == .sequence {
-            guard let sequence = rule.sequence, !sequence.isEmpty else { continue }
+    private enum SequenceOutcome {
+        /// Not part of any sequence, nothing was held back.
+        case passThrough
+        /// Held back (could still start a sequence) or completed a sequence: do not deliver it.
+        case swallowed
+        /// Not part of a sequence, and keys held back earlier were just sent on.
+        case passThroughAfterReplay
+    }
+
+    private enum SequenceMatch {
+        case complete(ComplexModification)
+        /// Could still become a sequence; the longest time left for any rule that could.
+        case prefix(remaining: TimeInterval)
+        case none
+    }
+
+    /// Sequences hold keys back instead of erasing them afterwards (Backspace does other things
+    /// outside a text field, or with modifiers). A key that could start or continue a sequence is
+    /// swallowed and remembered. When the sequence completes, its output runs and the held keys
+    /// are dropped. When the next key cannot continue any sequence, or the window runs out, the
+    /// held keys are sent on in order (down, plus up if the key was already released).
+    /// Input thread.
+    private func handleSequence(proxy: CGEventTapProxy, event: CGEvent, rules: [ComplexModification]) -> SequenceOutcome {
+        let sequenceRules = rules.filter { $0.type == .sequence && !($0.sequence ?? []).isEmpty }
+        if sequenceRules.isEmpty {
+            // Rules were removed while keys were held: update(rules:) flushes, this is only a guard.
+            if !heldKeys.isEmpty { flushHeldKeys(proxy: proxy) }
+            return .passThrough
+        }
+
+        let keyCode = event.keyCode
+        let flags = event.flags
+        let combo = HotkeyParser.Combo(event: event)
+        let time = now()
+        suppressedKeys.remove(keyCode)   // a fresh press: any older suppression is stale
+        var replayed = false
+
+        while true {
+            switch matchSequence(adding: combo, at: time, rules: sequenceRules) {
+            case .complete(let rule):
+                // Keys of the sequence that are still physically down must have their key-ups
+                // swallowed too: the app never saw their key-downs.
+                for held in heldKeys where !held.released { suppressedKeys.insert(held.keyCode) }
+                suppressedKeys.insert(keyCode)
+                heldKeys.removeAll()
+                sequenceGeneration &+= 1
+                if let action = rule.action {
+                    // Any action: a window move, the strip overview, Grab Text…
+                    ActionRunner.run(action)
+                } else if let output = rule.tap {
+                    inject(output.keyCode, output.cgFlags, true, proxy)
+                    inject(output.keyCode, output.cgFlags, false, proxy)
+                }
+                return .swallowed
+            case .prefix(let remaining):
+                heldKeys.append(HeldKey(keyCode: keyCode, flags: flags, combo: combo, at: time, released: false))
+                scheduleSequenceTimeout(after: remaining)
+                return .swallowed
+            case .none:
+                if heldKeys.isEmpty {
+                    return replayed ? .passThroughAfterReplay : .passThrough
+                }
+                // This key breaks every sequence in progress. Send the held keys on, then look at
+                // this key again on its own: it may start a new sequence.
+                flushHeldKeys(proxy: proxy)
+                replayed = true
+            }
+        }
+    }
+
+    /// Checks the held keys plus `combo` against every sequence rule. A rule only counts while the
+    /// time since the first held key is within its own window. If a shorter sequence is complete,
+    /// it wins over a longer one that it is the start of.
+    private func matchSequence(adding combo: HotkeyParser.Combo, at time: TimeInterval,
+                               rules: [ComplexModification]) -> SequenceMatch {
+        let candidate = heldKeys.map(\.combo) + [combo]
+        let first = heldKeys.first?.at ?? time
+        let elapsed = time - first
+        var remaining: TimeInterval?
+        for rule in rules {
+            guard let sequence = rule.sequence, sequence.count >= candidate.count else { continue }
             let window = Double(rule.sequenceWindowMs ?? 750) / 1000
-            let candidate = recentKeys.suffix(sequence.count)
-            guard candidate.count == sequence.count,
-                  now.timeIntervalSince(candidate.first!.at) <= window,
-                  zip(candidate, sequence).allSatisfy({ item, spec in item.combo == HotkeyParser.Combo(keySpec: spec) })
-            else { continue }
-            // The prefix keys of the sequence already reached the app (we don't hold
-            // events back with a delay queue), so erase them with backspaces before
-            // emitting the output. E.g. "j,k → esc": the "j" was typed; remove it.
-            let backspace = KeyCodes.code(for: "delete_or_backspace") ?? 51
-            for _ in 0..<(sequence.count - 1) {
-                inject(backspace, [], true, proxy)
-                inject(backspace, [], false, proxy)
-            }
-            if let action = rule.action {
-                // Any action: a window move, the strip overview, Grab Text…
-                ActionRunner.run(action)
-            } else if let output = rule.tap {
-                inject(output.keyCode, output.cgFlags, true, proxy)
-                inject(output.keyCode, output.cgFlags, false, proxy)
-            }
-            recentKeys.removeAll()
-            return true
+            guard elapsed <= window else { continue }
+            guard zip(candidate, sequence).allSatisfy({ $0 == HotkeyParser.Combo(keySpec: $1) }) else { continue }
+            if sequence.count == candidate.count { return .complete(rule) }
+            remaining = max(remaining ?? 0, window - elapsed)
+        }
+        if let remaining { return .prefix(remaining: remaining) }
+        return .none
+    }
+
+    /// Sends the held keys on, in order, as synthetic events carrying their original flags (the
+    /// injectors mark them with `EventBus.syntheticMarkerField`). A key still physically down is
+    /// sent as a down only; its real key-up passes through later.
+    private func flushHeldKeys(proxy: CGEventTapProxy?) {
+        guard !heldKeys.isEmpty else { return }
+        let keys = heldKeys
+        heldKeys.removeAll()
+        sequenceGeneration &+= 1
+        for key in keys {
+            inject(key.keyCode, key.flags, true, proxy)
+            if key.released { inject(key.keyCode, key.flags, false, proxy) }
+        }
+    }
+
+    /// Runs on the input thread (through `scheduler`), like `handle`.
+    private func scheduleSequenceTimeout(after delay: TimeInterval) {
+        sequenceGeneration &+= 1
+        let generation = sequenceGeneration
+        scheduler.schedule(after: delay) { [weak self] in
+            guard let self, self.sequenceGeneration == generation, !self.heldKeys.isEmpty else { return }
+            self.flushHeldKeys(proxy: nil)
+        }
+    }
+
+    /// True if this key starts a tap-hold rule, or a tap-hold decision is in progress.
+    private func involvesTapHold(keyCode: CGKeyCode, rules: [ComplexModification]) -> Bool {
+        for rule in rules where rule.type == .tapHold {
+            if rule.from.keyCode == keyCode { return true }
+            if case .pendingDecision = stateStore.state(for: rule.id).phase { return true }
         }
         return false
     }
@@ -316,7 +467,7 @@ final class ComplexModificationEngine {
 
     // MARK: - Hold Timer
 
-    private func scheduleHoldTimer(for rule: ComplexModification) {
+    private func scheduleHoldTimer(for rule: ComplexModification, generation: UInt64) {
         let threshold = Double(rule.tapThresholdMs) / 1000.0
         let ruleId = rule.id
         let holdKey = rule.hold
@@ -328,12 +479,13 @@ final class ComplexModificationEngine {
         scheduler.schedule(after: threshold) { [weak self] in
             guard let self else { return }
             var state = self.stateStore.state(for: ruleId)
-            if case .pendingDecision(let downAt) = state.phase,
-               !state.otherKeyPressedWhilePending,
-               Date().timeIntervalSince(downAt) >= threshold {
+            // `generation` identifies the press this timer belongs to. A timer left over from an
+            // earlier press (the key was released and pressed again) sees a different number and
+            // does nothing, however much time has passed.
+            if case .pendingDecision = state.phase,
+               state.generation == generation,
+               !state.otherKeyPressedWhilePending {
                 // Timer fired before key-up and no other key pressed → transition to hold.
-                // The downAt re-check guards against this being a stale timer from an
-                // earlier press of the same key (state was reset to idle and re-entered).
                 state.phase = .holdActive
                 self.stateStore.setState(state, for: ruleId)
                 // Emit hold key-down via the proxy-free path.

@@ -60,6 +60,15 @@ xcodebuild test -project Direttur.xcodeproj -scheme Direttur -destination 'platf
 - Logs: unified log, subsystem `com.jacquesx.Direttur` (categories input, windows, strip, config, migration,
   links). Most messages are info level, so use `log show --info --last 5m --predicate 'subsystem == "com.jacquesx.Direttur"'`.
 
+#### Continuous integration
+
+`.github/workflows/build.yml` runs on every push and pull request (and by hand): it checks out Direttur and
+`XToolsKit` side by side (`project.yml` uses `../XToolsKit`), selects the newest Xcode 16 on `macos-15`, runs
+`xcodegen generate` and `xcodebuild test` with code signing switched off, and uploads the `.xcresult` when
+tests fail. `XToolsKit` must be pushed to `github.com/Jacques-X/XToolsKit`. If that repository is private, create a
+fine-grained token with read access to it and save it as the repository secret `XTOOLSKIT_TOKEN`; without the
+secret the workflow uses the default token, which cannot read other private repositories.
+
 ## Architecture
 
 ```
@@ -308,6 +317,9 @@ Each binding has a trigger and an action:
   `window`, `strip`, `system` (`action`), `pause`, `toggle_shelf` and `grab_text`.
 - `apps` limits a `remap` to those bundle ids (`com.example.*` works); empty means everywhere.
 - A binding with `"enabled": false` is kept but does nothing.
+- A key that could start a `sequence` is held back until the next key (or `window_ms`) shows whether the sequence
+  is typed: if it is, only the output happens; if not, the held keys are typed in order. Nothing is ever erased
+  with Backspace, but the first key of a sequence appears with that short delay.
 - Caps Lock rules work by mapping Caps Lock to F18 with `hidutil` while a rule needs it (removed on quit).
   If Direttur crashes, Caps Lock stays mapped until the next launch or a restart.
 
@@ -1360,6 +1372,39 @@ glides and snaps on a second display; snapping a window to a different size (smo
 back in a heavy app, never sticks out of the display); two toasts in quick succession; Reduce Motion in the
 convert ring, toast and shelf; the toast fallback shape on macOS before 26.
 
+### Addendum: CI and input fixes — 28 November 2026 (not yet built or run)
+
+Nothing here could be built or tested where it was written; run the tests first.
+
+- **CI.** `.github/workflows/build.yml` (see *Continuous integration* under Build, run, test). Signing is turned off
+  with command-line build settings only; `project.yml` is unchanged. The entitlements file is empty, so no
+  signed app is needed to host the tests.
+- **Key sequences hold keys back** (`ComplexModificationEngine`). A key that could start or continue a
+  configured sequence is swallowed and remembered. Completed: the output or action runs and the held keys are
+  dropped, and their key-ups are swallowed too. Broken (the next key continues no sequence) or timed out
+  (`window_ms`): the held keys are sent on in order as synthetic events with their original flags (down, plus up
+  if the key was already released; a key still down is sent as a down and its real key-up passes). Backspace is
+  never injected. A repeat of a held key counts as a break (the held keys go out, that one repeat is dropped).
+  The timeout runs on the input thread through `InputScheduling`, with a generation number so a timeout from
+  an earlier state does nothing. Injected events arrive after the event being handled, so a plain typing key
+  that broke a sequence is swallowed and re-sent behind the replayed keys, to keep the order. Shortcuts
+  (⌘, ⌃, ⌥) and tap-hold keys pass through as they are, and can then arrive before the replayed key. Replayed and
+  re-sent keys skip the global simple remaps (injected events are not processed again). A shorter sequence that is
+  complete wins over a longer one it begins. The cost is that a sequence's first key is delayed until the next
+  key or the timeout.
+- **Tap-hold clock.** Pending decisions store `ProcessInfo.systemUptime` (monotonic) instead of `Date`; the
+  engine takes an injectable `now`. Each press gets a number (`TapHoldState.generation`) and the hold timer only acts for
+  its own press, replacing the elapsed-time re-check, so a late timer from an earlier press cannot hold a new one.
+  `CGEvent.timestamp` was not used, so there is one clock.
+- **Per-app remaps.** The bug was real: each per-app `KeyRemapper` only knew its own held keys, and the module
+  consulted only the remapper for the app in front at key-up, so a key remapped in app A and released in app B
+  stayed down. Now a key-up or repeat first asks every remapper (`applyHeld`); a key-up or repeat whose down
+  was not remapped is never remapped; and `inputSuspended()`, `update(remaps:)` and replacing the per-app
+  remappers post the key-up of every remapped key still down (`releaseHeldKeys`) instead of forgetting it.
+  The held-key table stays guarded by the remapper's lock, so main and the input thread can both use it.
+- **Tests.** `SequenceAndClockEngineTests` (`TapHoldEngineTests.swift`) and `KeyRemapperFollowTests`
+  (`KeyRemapperTests.swift`).
+
 ---
 
 # Audit (12 Nov 2026)
@@ -1369,7 +1414,7 @@ convert ring, toast and shelf; the toast fallback shape on macOS before 26.
 Steps 1–9 of the fix plan were committed on 12 Nov 2026 and the app has been in daily use since. The
 findings below are kept as written; this is where each one stands.
 
-**Fixed.** All of 1.1 (Step 2). In 1.2: the double activation, wrong-window fallback and reacting to its
+**Fixed.** (Items marked "28 Nov" were fixed in the code that day, not yet built or run.) All of 1.1 (Step 2). In 1.2: the double activation, wrong-window fallback and reacting to its
 own raises (Step 3); app-made moves counted as drags (Step 4); repeated re-layouts (debounced in Step 8).
 In 1.3: display ids, other Spaces' windows, undebounced display changes (Step 8); a glide hiding drags on
 another display (Step 4 removed the move observers). In 1.4: display lookups (cached, Step 8), the
@@ -1380,11 +1425,11 @@ by polling rate (Step 6), window shortcuts passing key-up (Step 5). In 2.3: lock
 parsing per keystroke (Step 5), drag-pasteboard queries and endless permission polling (Step 8), a new
 event source per scroll frame (now one shared source). In 2.4: the Xcode version in `project.yml` (16.0)
 and the stale docs (merged into this file). The glide's display link using the main screen (animation pass, 28 Nov).
+Key sequences erasing earlier keys with Backspace (keys are now held back, 28 Nov). The tap-hold timer
+using `Date()` (monotonic clock and a press number for stale timers, 28 Nov). Per-app remaps leaving a key
+down after a front-app change (a key-up now follows its key-down, 28 Nov).
 
 **Still open.**
-- Key sequences still erase earlier keys with Backspace (`ComplexModificationEngine`).
-- The tap-hold timer still uses `Date()` rather than a monotonic clock.
-- Per-app remaps and a front-app change between key-down and key-up: not rechecked.
 - Gestures and keyboard actions can still pick different displays: the overview uses the pointer's display
   only when opened by a gesture, otherwise the focused window's (`activeDisplayID`).
 - Parking with stacked or three-display layouts: not rechecked.

@@ -176,3 +176,83 @@ final class KeyRemapperTests: XCTestCase {
         XCTAssertEqual(KeyCodes.code(for: CapsLockMapping.proxyKeyName), 79)
     }
 }
+
+// MARK: - Per-app remaps: a key-up follows its key-down
+
+final class KeyRemapperFollowTests: XCTestCase {
+
+    private struct Posted: Equatable {
+        let key: String
+        let down: Bool
+    }
+
+    private var posted: [Posted] = []
+
+    private func remapper(_ from: String, to: String) -> KeyRemapper {
+        let r = KeyRemapper(post: { [unowned self] code, _, down in
+            self.posted.append(Posted(key: KeyCodes.name(for: code) ?? "\(code)", down: down))
+        })
+        r.update(remaps: [SimpleRemap(from: KeySpec(key: from, modifiers: []), to: KeySpec(key: to, modifiers: []))])
+        return r
+    }
+
+    private func event(_ key: String, down: Bool, repeat isRepeat: Bool = false) -> CGEvent {
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: KeyCodes.code(for: key)!, keyDown: down)!
+        if isRepeat { e.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
+        return e
+    }
+
+    private func code(_ event: CGEvent?) -> Int64? {
+        event?.getIntegerValueField(.keyboardEventKeycode)
+    }
+
+    override func setUp() {
+        super.setUp()
+        posted = []
+    }
+
+    func testKeyUpFollowsTheDownEvenWhenAnotherAppsRemapperWouldHandleIt() {
+        let appA = remapper("a", to: "b")
+        let appB = remapper("a", to: "c")        // the app that is in front when the key is released
+
+        XCTAssertEqual(code(appA.apply(event: event("a", down: true))), Int64(KeyCodes.code(for: "b")!))
+
+        // Front app is now B. The module asks every per-app remapper to follow held keys first.
+        XCTAssertNil(appB.applyHeld(event: event("a", down: false)))
+        XCTAssertEqual(code(appA.applyHeld(event: event("a", down: false))), Int64(KeyCodes.code(for: "b")!))
+        XCTAssertTrue(posted.isEmpty)
+    }
+
+    func testKeyUpOfAKeyThatWasNotRemappedIsNeverRemapped() {
+        let appB = remapper("a", to: "c")
+        XCTAssertNil(appB.apply(event: event("a", down: false)),
+                     "The down happened before this rule applied; its up must pass through unchanged")
+    }
+
+    func testRepeatsFollowTheDown() {
+        let r = remapper("a", to: "b")
+        _ = r.apply(event: event("a", down: true))
+        XCTAssertEqual(code(r.applyHeld(event: event("a", down: true, repeat: true))), Int64(KeyCodes.code(for: "b")!))
+        XCTAssertNil(remapper("a", to: "c").apply(event: event("a", down: true, repeat: true)),
+                     "A repeat never starts a remap")
+    }
+
+    func testSuspendingReleasesKeysStillDown() {
+        let r = remapper("a", to: "b")
+        _ = r.apply(event: event("a", down: true))
+        r.releaseHeldKeys()
+        XCTAssertEqual(posted, [Posted(key: "b", down: false)])
+
+        // Nothing is left to follow: the real key-up passes through, and a second release posts nothing.
+        XCTAssertNil(r.apply(event: event("a", down: false)))
+        r.releaseHeldKeys()
+        XCTAssertEqual(posted.count, 1)
+    }
+
+    func testReplacingTheRemapsReleasesKeysStillDown() {
+        let r = remapper("a", to: "b")
+        _ = r.apply(event: event("a", down: true))
+        r.update(remaps: [])
+        XCTAssertEqual(posted, [Posted(key: "b", down: false)])
+    }
+}
