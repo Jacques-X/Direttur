@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import ImageIO
 import UniformTypeIdentifiers
 
 /// One thing that was copied, for the shelf's Clipboard tab.
@@ -12,7 +13,13 @@ struct ClipboardEntry: Identifiable {
     var text: String?
     var url: URL?
     var fileURLs: [URL] = []
-    var image: NSImage?
+    /// PNG bytes of a copied image: far smaller than a decoded bitmap, so ten of them stay cheap.
+    var imageData: Data?
+    /// Small picture for the tray; the full image is only decoded when it is needed.
+    var preview: NSImage?
+
+    /// The full image, decoded on demand (copy back, drag out, text grabbing).
+    var image: NSImage? { imageData.flatMap { NSImage(data: $0) } }
 
     var title: String {
         switch kind {
@@ -32,6 +39,17 @@ struct ClipboardEntry: Identifiable {
         case .url: return "u:" + (url?.absoluteString ?? "")
         case .files: return "f:" + fileURLs.map(\.path).joined(separator: "\n")
         case .image: return "i:\(id)"     // images are never treated as duplicates
+        }
+    }
+
+    /// Same as comparing signatures, without building a string as long as the copied text for every entry.
+    func hasSameContent(as other: ClipboardEntry) -> Bool {
+        guard kind == other.kind else { return false }
+        switch kind {
+        case .text: return text == other.text
+        case .url: return url == other.url
+        case .files: return fileURLs == other.fileURLs
+        case .image: return false
         }
     }
 }
@@ -110,7 +128,7 @@ final class ClipboardHistory: ObservableObject {
         guard count != lastChangeCount else { return }
         lastChangeCount = count
         guard let entry = readEntry() else { return }
-        entries.removeAll { $0.signature == entry.signature }
+        entries.removeAll { $0.hasSameContent(as: entry) }
         entries.insert(entry, at: 0)
         if entries.count > limit { entries.removeLast(entries.count - limit) }
         // Newest first: drop images beyond the newest few, so a day of screenshots can't pile up.
@@ -132,9 +150,14 @@ final class ClipboardHistory: ObservableObject {
             return ClipboardEntry(kind: .files, copiedAt: now, fileURLs: urls)
         }
         if types.contains(.png) || types.contains(.tiff) {
-            let size = (pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff))?.count ?? 0
-            if size > 0, size <= Self.maxImageBytes, let image = NSImage(pasteboard: pasteboard) {
-                return ClipboardEntry(kind: .image, copiedAt: now, image: image)
+            // Read the bytes once; they are kept as PNG and a small preview is made for the tray.
+            if let data = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff),
+               data.count > 0, data.count <= Self.maxImageBytes,
+               let (png, preview) = Self.compactImage(from: data) {
+                var entry = ClipboardEntry(kind: .image, copiedAt: now)
+                entry.imageData = png
+                entry.preview = preview
+                return entry
             }
         }
         guard let string = pasteboard.string(forType: .string),
@@ -145,6 +168,24 @@ final class ClipboardHistory: ObservableObject {
             return ClipboardEntry(kind: .url, copiedAt: now, url: url)
         }
         return ClipboardEntry(kind: .text, copiedAt: now, text: String(string.prefix(Self.maxTextLength)))
+    }
+
+    /// PNG bytes plus a small preview (about 160 points on the long side) for an image copied from anywhere.
+    private static func compactImage(from data: Data) -> (Data, NSImage)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 320,
+        ]
+        guard let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let preview = NSImage(cgImage: thumb, size: NSSize(width: thumb.width / 2, height: thumb.height / 2))
+        // Already PNG: keep the bytes as they are. Anything else (usually TIFF) is re-encoded smaller.
+        if CGImageSourceGetType(source) as String? == UTType.png.identifier { return (data, preview) }
+        guard let full = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let rep = NSBitmapImageRep(cgImage: full)
+        guard let png = rep.representation(using: .png, properties: [:]) else { return nil }
+        return (png, preview)
     }
 
     /// For dragging an entry out into another app.

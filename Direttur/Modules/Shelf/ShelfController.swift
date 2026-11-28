@@ -333,7 +333,7 @@ final class ShelfController {
         withAnimation(Motion.resize) { model.mode = mode }
         relayout()
         if mode == .terminal {
-            revealTerminal(after: 0.26)
+            revealTerminal(after: Motion.settleTime + 0.08)
         } else {
             hideTerminal()
             releaseKeyboard()
@@ -435,7 +435,7 @@ final class ShelfController {
         case .text: store.addText(entry.text ?? "")
         case .url: if let url = entry.url { store.addURL(url) }
         case .files: for url in entry.fileURLs { store.addFile(url) }
-        case .image: if let png = entry.image?.pngData() { store.addImage(pngData: png) }
+        case .image: if let png = entry.imageData { store.addImage(pngData: png) }
         }
     }
 
@@ -443,7 +443,9 @@ final class ShelfController {
 
     /// Puts the live terminal into the Terminal tab once the tray has (nearly) finished growing, and
     /// fades it in. It is an AppKit view: shown straight away it appeared at full size in the middle
-    /// of the animation, because SwiftUI cannot clip it to the growing tray.
+    /// of the animation, because SwiftUI cannot clip it to the growing tray. It also has to wait for
+    /// the tray to stop sliding sideways (and for `relayout` to snap the window to its final frame):
+    /// an AppKit view doesn't follow SwiftUI's animated offset, so showing it earlier made it jump left.
     private func revealTerminal(after delay: TimeInterval) {
         terminal.startIfNeeded()
         terminalRevealGeneration += 1
@@ -559,7 +561,7 @@ final class ShelfController {
                 self.model.phase = .tray
                 self.model.offsetX = tray.midX - window.midX
             }
-            if self.model.mode == .terminal { self.revealTerminal(after: 0.3) }
+            if self.model.mode == .terminal { self.revealTerminal(after: Motion.settleTime) }
         }
 
         if trigger == .drag { watchForButtonRelease() }

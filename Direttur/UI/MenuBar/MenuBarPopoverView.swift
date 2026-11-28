@@ -9,7 +9,6 @@ struct MenuBarPopoverView: View {
     @EnvironmentObject var permissions: PermissionsManager
     @EnvironmentObject var cleaningMode: KeyboardCleaningMode
     @ObservedObject private var bus = EventBus.shared
-    @ObservedObject private var shelf = ShelfStore.shared
 
     private var status: (text: String, color: Color) {
         StatusSummary.describe(permissionsGranted: permissions.allGranted,
@@ -131,14 +130,7 @@ struct MenuBarPopoverView: View {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(isOn ? AnyShapeStyle(tab.color.gradient) : AnyShapeStyle(Color.primary.opacity(0.1)))
                         )
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(tab.rawValue).font(.callout.weight(.semibold))
-                        Text(summary(for: tab, isOn: isOn))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
+                    Text(tab.rawValue).font(.callout.weight(.semibold))
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -173,25 +165,6 @@ struct MenuBarPopoverView: View {
         }
     }
 
-    private func summary(for tab: SettingsView.Tab, isOn: Bool) -> String {
-        guard isOn else { return "Off" }
-        switch tab {
-        case .general:
-            return ""
-        case .input:
-            let on = tab.modules.filter { prefs.config[keyPath: $0.enabledKeyPath] }
-            let names = Set(on.map { $0.rawValue.lowercased() })
-            let count = prefs.config.bindings.filter { $0.enabled && names.contains($0.module.rawValue) }.count
-            let shortcuts = count == 1 ? "1 shortcut" : "\(count) shortcuts"
-            return on.count == tab.modules.count ? shortcuts : "\(on.count) of \(tab.modules.count) on"
-        case .strip:
-            return prefs.config.strip.screenPerWindow ? "Full width" : "Tiled"
-        case .shelf:
-            let count = shelf.items.count
-            return count == 0 ? "Empty" : (count == 1 ? "1 item" : "\(count) items")
-        }
-    }
-
     // MARK: - Actions
 
     private var actions: some View {
@@ -203,9 +176,6 @@ struct MenuBarPopoverView: View {
                 .disabled(!bus.isRunning && !cleaningMode.isActive)
 
             actionRow("Grab Text", icon: "text.viewfinder", detail: "from the screen", action: grabText)
-
-            actionRow("Gather Off-Screen Windows", icon: "macwindow.on.rectangle", action: gatherWindows)
-                .disabled(!permissions.hasAccessibility)
         }
         .padding(6)
     }
@@ -272,12 +242,6 @@ struct MenuBarPopoverView: View {
         NotificationCenter.default.post(name: .closeMenuBarPopover, object: nil)
         // Let the popover go away first so it isn't in the picture.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { TextGrabber.grabFromScreen() }
-    }
-
-    private func gatherWindows() {
-        NotificationCenter.default.post(name: .closeMenuBarPopover, object: nil)
-        // The strip parks its own scrolled-out windows off-screen on purpose; leave those alone.
-        WindowRescue.gatherOffscreenWindows { StripController.current?.isManaged(windowKey: $0) == true }
     }
 
     private func openSettings(_ tab: SettingsView.Tab) {

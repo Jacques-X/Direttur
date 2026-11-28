@@ -25,6 +25,17 @@ settings:
     DEVELOPMENT_TEAM: M6N9VADU7W  # Keep this set: an empty team means ad-hoc signing, which resets macOS permissions on every build
     ENABLE_HARDENED_RUNTIME: YES
     CODE_SIGN_IDENTITY: "Apple Development"
+  configs:
+    Release:
+      # Smaller and leaner: unused code is dropped and symbols are stripped from the installed app
+      # (they stay in the .dSYM). Builds for this Mac's architecture only, not a universal binary.
+      SWIFT_OPTIMIZATION_LEVEL: -Osize
+      DEAD_CODE_STRIPPING: YES
+      COPY_PHASE_STRIP: YES
+      STRIP_INSTALLED_PRODUCT: YES
+      DEPLOYMENT_POSTPROCESSING: YES
+      STRIP_STYLE: all
+      ONLY_ACTIVE_ARCH: YES
 
 targets:
   Direttur:

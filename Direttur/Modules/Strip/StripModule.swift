@@ -8,6 +8,9 @@ final class StripModule: EventConsumer {
     // Written on the main thread (update), read on the tap thread (handle).
     private let lock = NSLock()
     private var config: StripConfig
+    /// What the tap needs from `config`, kept apart so an event never copies the whole configuration.
+    private var enabled = false
+    private var scrollRequired: CGEventFlags = []     // empty: modifier-scroll is off
     private var shortcuts: [HotkeyParser.Combo: StripAction] = [:]
     private weak var controller: StripController?
 
@@ -31,7 +34,14 @@ final class StripModule: EventConsumer {
         for shortcut in current.shortcuts {
             if let combo = shortcut.combo { map[combo] = shortcut.action }
         }
-        lock.withLock { shortcuts = map }
+        let scrollRequired = current.scrollModifierEnabled
+            ? CGEventFlags(modifierStrings: [current.scrollModifier]).intersection(.standardModifiers)
+            : []
+        lock.withLock {
+            shortcuts = map
+            enabled = current.enabled
+            self.scrollRequired = scrollRequired
+        }
     }
 
     // MARK: - EventConsumer
@@ -45,8 +55,8 @@ final class StripModule: EventConsumer {
         case .keyDown, .keyUp, .leftMouseUp, .scrollWheel: break
         default: return Unmanaged.passUnretained(event)
         }
-        let (config, shortcuts) = lock.withLock { (self.config, self.shortcuts) }
-        guard config.enabled else { return Unmanaged.passUnretained(event) }
+        let (enabled, shortcuts) = lock.withLock { (self.enabled, self.shortcuts) }
+        guard enabled else { return Unmanaged.passUnretained(event) }
         let target = controller
 
         switch type {
@@ -73,7 +83,7 @@ final class StripModule: EventConsumer {
             return Unmanaged.passUnretained(event)
 
         case .scrollWheel:
-            return handleScroll(event, config: config, target: target)
+            return handleScroll(event, target: target)
 
         default:
             return Unmanaged.passUnretained(event)
@@ -81,16 +91,14 @@ final class StripModule: EventConsumer {
     }
 
     /// Two-finger trackpad scroll with the scroll modifier held moves the strip sideways.
-    private func handleScroll(_ event: CGEvent, config: StripConfig, target: StripController?) -> Unmanaged<CGEvent>? {
+    private func handleScroll(_ event: CGEvent, target: StripController?) -> Unmanaged<CGEvent>? {
         let passThrough = Unmanaged.passUnretained(event)
-        guard config.scrollModifierEnabled else { return passThrough }
+        let required = lock.withLock { scrollRequired }
+        guard !required.isEmpty else { return passThrough }
         // Only trackpad (continuous) scrolling; a physical wheel keeps its normal behaviour.
         guard event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0 else { return passThrough }
 
-        let required = CGEventFlags(modifierStrings: [config.scrollModifier]).intersection(.standardModifiers)
-        guard !required.isEmpty,
-              event.flags.intersection(.standardModifiers) == required
-        else { return passThrough }
+        guard event.flags.intersection(.standardModifiers) == required else { return passThrough }
 
         let horizontal = Double(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2))
         let vertical = Double(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))

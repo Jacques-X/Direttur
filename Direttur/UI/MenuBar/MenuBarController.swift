@@ -12,13 +12,18 @@ final class SettingsWindowController: NSWindowController {
 
     static let shared = SettingsWindowController()
 
-    private init() {
-        let rootView = AppSettingsRootView()
+    private static func makeContent() -> NSHostingController<some View> {
+        NSHostingController(rootView: AppSettingsRootView()
             .environmentObject(PreferencesStore.shared)
             .environmentObject(PermissionsManager.shared)
-            .environmentObject(KeyboardCleaningMode.shared)
-        let hostingController = NSHostingController(rootView: rootView)
-        let window = NSWindow(contentViewController: hostingController)
+            .environmentObject(KeyboardCleaningMode.shared))
+    }
+
+    private var closeObserver: NSObjectProtocol?
+    private var lastSize = NSSize(width: 860, height: 620)
+
+    private init() {
+        let window = NSWindow(contentViewController: Self.makeContent())
         window.title = "Direttur"
         window.styleMask = [.titled, .closable, .resizable, .fullSizeContentView]
         window.titleVisibility = .hidden
@@ -31,6 +36,16 @@ final class SettingsWindowController: NSWindowController {
 
         // A normal window, like Spazju's and Folja's: it no longer floats above everything else.
         window.hidesOnDeactivate = false
+
+        // A closed settings window keeps no views alive: the whole SwiftUI tree (and everything it
+        // observes) is dropped, and built again the next time the window opens.
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: .main
+        ) { [weak self, weak window] _ in
+            guard let self, let window else { return }
+            self.lastSize = window.contentLayoutRect.size
+            DispatchQueue.main.async { window.contentViewController = nil }
+        }
     }
 
     @available(*, unavailable)
@@ -41,6 +56,10 @@ final class SettingsWindowController: NSWindowController {
     /// Shows the settings window, optionally on a specific pane.
     func show(tab: SettingsView.Tab? = nil) {
         if let tab { SettingsRouter.shared.tab = tab }
+        if let window, window.contentViewController == nil {
+            window.contentViewController = Self.makeContent()
+            window.setContentSize(lastSize)
+        }
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         if #available(macOS 14.0, *) {
@@ -68,7 +87,7 @@ struct AppSettingsRootView: View {
 }
 
 @MainActor
-final class MenuBarController {
+final class MenuBarController: NSObject, NSPopoverDelegate {
 
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
@@ -78,7 +97,8 @@ final class MenuBarController {
     private var pauseObserver: AnyCancellable?
     private var manualPauseObserver: AnyCancellable?
 
-    init() {
+    override init() {
+        super.init()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem?.button {
             // The Direttur baton-and-windows glyph (a template image, so macOS tints it for
@@ -173,6 +193,7 @@ final class MenuBarController {
         if popover == nil {
             let p = NSPopover()
             p.behavior = .transient
+            p.delegate = self
             p.contentViewController = NSHostingController(
                 rootView: MenuBarPopoverView()
                     .environmentObject(PreferencesStore.shared)
@@ -187,6 +208,17 @@ final class MenuBarController {
         eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             self?.closePopover()
         }
+    }
+
+    /// However it closed (a click elsewhere, Escape, the button), the popover's views are let go and
+    /// the click monitor removed; both are made again the next time it opens.
+    func popoverDidClose(_ notification: Notification) {
+        if let monitor = eventMonitor {
+            NSEvent.removeMonitor(monitor)
+            eventMonitor = nil
+        }
+        popover?.contentViewController = nil
+        popover = nil
     }
 
     private func closePopover() {
@@ -208,9 +240,6 @@ final class MenuBarController {
         pause.target = self
         menu.addItem(pause)
         pauseItem = pause
-        let gatherItem = NSMenuItem(title: "Gather Off-Screen Windows", action: #selector(gatherWindows), keyEquivalent: "")
-        gatherItem.target = self
-        menu.addItem(gatherItem)
         let cleaningItem = NSMenuItem(title: "Keyboard Cleaning Mode", action: #selector(toggleKeyboardCleaningMode), keyEquivalent: "")
         cleaningItem.target = self
         menu.addItem(cleaningItem)
@@ -231,11 +260,6 @@ final class MenuBarController {
 
     @objc private func togglePause() {
         EventBus.shared.togglePaused()
-    }
-
-    @objc private func gatherWindows() {
-        guard PermissionsManager.shared.hasAccessibility else { return }
-        WindowRescue.gatherOffscreenWindows { StripController.current?.isManaged(windowKey: $0) == true }
     }
 
     @objc private func toggleKeyboardCleaningMode() {

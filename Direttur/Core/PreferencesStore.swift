@@ -98,8 +98,9 @@ final class PreferencesStore: ObservableObject {
             try FileManager.default.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: configURL.path) {
                 let previous = try Data(contentsOf: configURL)
-                // Never silently overwrite an invalid or newer configuration.
-                _ = try Self.decode(previous)
+                // Never silently overwrite an invalid or newer configuration. A file Direttur wrote or
+                // read itself has been checked already, so it isn't decoded again on every save.
+                if previous != lastKnownData { _ = try Self.decode(previous) }
                 try previous.write(to: backupURL, options: .atomic)
             }
             let data = try encoder.encode(config)
@@ -117,7 +118,28 @@ final class PreferencesStore: ObservableObject {
     }
 
     func persist() {
+        pendingPersist?.cancel()
+        pendingPersist = nil
         if save() { broadcast() }
+    }
+
+    private var pendingPersist: DispatchWorkItem?
+
+    /// For controls that change many times in a row (sliders, steppers): the new value is already in
+    /// `config`, and it is applied and written once the changes stop.
+    func persistSoon() {
+        pendingPersist?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in self?.persist() }
+        }
+        pendingPersist = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    /// Writes a change that is still waiting (on quit).
+    func flushPendingPersist() {
+        guard pendingPersist != nil else { return }
+        persist()
     }
 
     func reload() {

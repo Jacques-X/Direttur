@@ -23,7 +23,7 @@ struct WindowSettingsView: View {
                 Stepper("Undo history: \(prefs.config.windows.undoHistoryDepth) moves per window",
                         value: Binding(
                             get: { prefs.config.windows.undoHistoryDepth },
-                            set: { prefs.config.windows.undoHistoryDepth = $0; prefs.persist() }
+                            set: { prefs.config.windows.undoHistoryDepth = $0; prefs.persistSoon() }
                         ),
                         in: 1...20)
                 Toggle("Pressing a half again cycles ½ → ⅔ → ⅓", isOn: Binding(

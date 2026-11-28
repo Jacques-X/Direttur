@@ -19,6 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// strip's parked windows come back instead of being left for `WindowRescue`.
     private var signalSources: [DispatchSourceSignal] = []
 
+    /// The settings the modules were last given, to tell them only about what changed.
+    private var lastAppliedConfig: DiretturConfig?
+
     /// Longest a single Accessibility request may take before it fails (seconds).
     private static let accessibilityTimeout: Float = 0.5
 
@@ -111,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        PreferencesStore.shared.flushPendingPersist()
         // Brings any windows parked off-screen by the strip back before quitting.
         stripController?.stop()
         shelfController?.stop()
@@ -184,18 +188,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func configChanged(_ note: Notification) {
         guard let cfg = note.object as? DiretturConfig else { return }
+        let old = lastAppliedConfig
+        lastAppliedConfig = cfg
         applyLaunchAtLogin()
         EventBus.shared.setPauseShortcut(cfg.general.pauseShortcut.map(HotkeyParser.Combo.init(keySpec:)))
         EventBus.shared.setAutoPauseApps(cfg.general.autoPauseBundleIds)
         EventBus.shared.setInputNeeds(Self.inputNeeds(cfg))
-        keyboardModule?.update(config: cfg.keyboard)
-        mouseModule?.update(config: cfg.mouse)
-        windowModule?.update(config: cfg.windows)
-        stripModule?.update(config: cfg.strip)
-        stripController?.update(config: cfg.strip)
-        shelfModule?.update(config: cfg.shelf)
-        shelfController?.update(config: cfg.shelf)
+        // Each module is only told when its own part of the settings changed (a slider drag used to
+        // restart the shelf's mouse monitors and redo layouts for every unrelated change).
+        if old == nil || differs(old?.keyboard, cfg.keyboard) { keyboardModule?.update(config: cfg.keyboard) }
+        if old == nil || differs(old?.mouse, cfg.mouse) { mouseModule?.update(config: cfg.mouse) }
+        if old == nil || differs(old?.windows, cfg.windows) { windowModule?.update(config: cfg.windows) }
+        if old?.strip != cfg.strip {
+            stripModule?.update(config: cfg.strip)
+            stripController?.update(config: cfg.strip)
+        }
+        if old?.shelf != cfg.shelf {
+            shelfModule?.update(config: cfg.shelf)
+            shelfController?.update(config: cfg.shelf)
+        }
         convertController?.update(config: cfg.convert)
+    }
+
+    /// Keyboard, mouse and window settings aren't Equatable, so they are compared by their encoded form.
+    private func differs<T: Encodable>(_ a: T?, _ b: T) -> Bool {
+        guard let a else { return true }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return (try? encoder.encode(a)) != (try? encoder.encode(b))
     }
 
     // MARK: - Login Item

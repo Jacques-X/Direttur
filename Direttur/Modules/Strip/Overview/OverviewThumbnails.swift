@@ -41,22 +41,37 @@ final class OverviewThumbnails: @unchecked Sendable {
                 false, onScreenWindowsOnly: false)
             else { return }
 
-            for window in content.windows {
-                guard let key = wanted[window.windowID], window.frame.width > 1, window.frame.height > 1 else { continue }
-                let filter = SCContentFilter(desktopIndependentWindow: window)
-                let configuration = SCStreamConfiguration()
-                let pixelWidth = min(window.frame.width * 2, 1000)
-                configuration.width = max(1, Int(pixelWidth))
-                configuration.height = max(1, Int(pixelWidth * window.frame.height / window.frame.width))
-                configuration.showsCursor = false
+            struct Job: @unchecked Sendable { let window: SCWindow; let key: String }
+            let jobs: [Job] = content.windows.compactMap { window in
+                guard let key = wanted[window.windowID], window.frame.width > 1, window.frame.height > 1 else { return nil }
+                return Job(window: window, key: key)
+            }
 
-                guard let image = try? await SCScreenshotManager.captureImage(
-                    contentFilter: filter, configuration: configuration)
-                else { continue }
-                let picture = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-                await MainActor.run {
-                    self?.cache[key] = picture
-                    deliver(key, picture)
+            // A few pictures are taken at once instead of one after another, so a busy overview fills in sooner.
+            let batchSize = 4
+            for start in stride(from: 0, to: jobs.count, by: batchSize) {
+                let batch = jobs[start..<min(start + batchSize, jobs.count)]
+                await withTaskGroup(of: Void.self) { group in
+                    for job in batch {
+                        group.addTask {
+                            let window = job.window
+                            let filter = SCContentFilter(desktopIndependentWindow: window)
+                            let configuration = SCStreamConfiguration()
+                            let pixelWidth = min(window.frame.width * 2, 1000)
+                            configuration.width = max(1, Int(pixelWidth))
+                            configuration.height = max(1, Int(pixelWidth * window.frame.height / window.frame.width))
+                            configuration.showsCursor = false
+
+                            guard let image = try? await SCScreenshotManager.captureImage(
+                                contentFilter: filter, configuration: configuration)
+                            else { return }
+                            let picture = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+                            await MainActor.run {
+                                self?.cache[job.key] = picture
+                                deliver(job.key, picture)
+                            }
+                        }
+                    }
                 }
             }
         }

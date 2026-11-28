@@ -35,7 +35,7 @@ struct MouseSettingsView: View {
                     Slider(
                         value: Binding(
                             get: { prefs.config.mouse.smoothScrolling.speedMultiplier },
-                            set: { prefs.config.mouse.smoothScrolling.speedMultiplier = $0; prefs.persist() }
+                            set: { prefs.config.mouse.smoothScrolling.speedMultiplier = $0; prefs.persistSoon() }
                         ),
                         in: 0.5...3.0,
                         step: 0.1
@@ -50,7 +50,7 @@ struct MouseSettingsView: View {
                     Slider(
                         value: Binding(
                             get: { prefs.config.mouse.smoothScrolling.decayFactor },
-                            set: { prefs.config.mouse.smoothScrolling.decayFactor = $0; prefs.persist() }
+                            set: { prefs.config.mouse.smoothScrolling.decayFactor = $0; prefs.persistSoon() }
                         ),
                         in: 0.7...0.98,
                         step: 0.01

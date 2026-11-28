@@ -610,7 +610,7 @@ struct ClipboardEntryView: View {
 
     @ViewBuilder
     private var preview: some View {
-        if let image = entry.image {
+        if let image = entry.preview {
             Image(nsImage: image)
                 .resizable()
                 .scaledToFit()

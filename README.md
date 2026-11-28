@@ -4,9 +4,9 @@
 
 Read this first. It is a map of the project and the rules for working in it, followed by the user guide, the design
 notes and history, and the 12 Nov 2026 audit. This is the only documentation file: `SETUP.md`, `build.md` and
-`AUDIT.md` were merged into it (originals in `_to_delete/docs-merged-into-readme/`, and in git history up to the last commit).
+`AUDIT.md` were merged into it (the originals are in git history).
 
-## XTools and the rename (16 Nov 2026, not yet built)
+## XTools and the rename (16 Nov 2026)
 
 Direttur (Maltese for “conductor”) was called **Conductor**. It is one of the XTools apps (Spazju, Direttur,
 Folja, Librerija) and takes its look from the shared package `../XToolsKit` (accent, type, spacing, KeyCaps,
@@ -19,7 +19,7 @@ StatusPill, Callout, Hint, EmptyRow, RowMenu, hoverHighlight, SymbolTile). Edit 
 - `direttur://` links are the new scheme; `conductor://` links still work.
 - macOS ties Accessibility and Input Monitoring permission to the bundle ID, so the new app asks for both again,
   once. Remove the old Conductor entries from System Settings › Privacy & Security, and the old login item.
-- Regenerate the project after pulling: `xcodegen generate` (the old `Conductor.xcodeproj` is in `../_to_delete`).
+- Regenerate the project after pulling: `xcodegen generate`. The old `Conductor.xcodeproj` is no longer used.
 - Icons, the menu bar icon and the DMG background come from `../XToolsKit/scripts/make_assets.py --install`.
 
 ## What it is
@@ -32,15 +32,11 @@ Config is one JSON file, `~/.config/direttur/config.json` (watched; edits apply 
 
 ## Status and trust
 
-**Nothing written after 25 Oct 2026 has been confirmed on a live build unless noted.** Much of it was written in
-sessions with no Xcode. Treat behaviour descriptions in the docs as unverified until `xcodebuild test` passes and
-the app has been tried. Specifically unbuilt/unverified as of 14 Nov 2026:
-
-- the audit steps 2–9 (display ids, spatial display moves, Caps Lock via F18, activation handling, input pipeline);
-- terminal bookmarks (Shelf › Terminal bar, `shelf.terminal_bookmarks`);
-- shortcut editor **Record a Key or Mouse Button**, and **Add Strip Swipe Gestures…**;
-- `StripController.perform` faster focus (one AX lookup, slide before raise);
-- **Swipe the Strip** (`strip` action `swipe`): hold a mouse button and drag; and a fix to `ButtonMapper`'s up/down labels.
+**Direttur is built and in daily use (28 Nov 2026).** Everything up to and including the rename and the
+16 Nov shelf work is committed. Design-note entries marked "(not yet built or run)" were written without a
+compiler; they have been built since, but their behaviour was not checked one by one, so suspect them
+first when something misbehaves. Whether `xcodebuild test` passes was not recorded: run it before relying
+on a change. Known open problems are listed under *Audit › Status* at the end.
 
 When you change code without being able to build, say so in the reply and add a dated, "(not yet built or run)"
 entry under *Design notes and history* below. Do not claim something works that you have not run.
@@ -164,9 +160,8 @@ constant tilt-wheel report. If a button "does nothing" check, in order:
   history* is append-only (dated entries).
 - No shell commands from links or bindings: Direttur deliberately cannot run commands from a button.
 - Do not edit the generated `Direttur.xcodeproj` by hand; edit `project.yml` and regenerate.
-- `_to_delete/` (holds the original `SETUP.md`, `build.md`, `AUDIT.md` in `docs-merged-into-readme/`) and `build.log` are local leftovers and ignored by git; `.build/` holds backups and DerivedData.
-- The last full commit before this work was "Step 9: docs and project settings"; later changes are uncommitted
-  unless you see otherwise in `git status`.
+- `build.log` is a local leftover ignored by git; `.build/` holds backups and DerivedData.
+- Commit each finished change on its own; `git status` shows what is still in progress.
 
 ## Where to look
 
@@ -174,7 +169,7 @@ constant tilt-wheel report. If a button "does nothing" check, in order:
 |---|---|
 | How a feature behaves for the user | *User guide and behaviour reference* below |
 | Why it is built this way, API notes, history | *Design notes and history* below |
-| Known problems and the fix plan | *Audit (12 Nov 2026)* below |
+| Known problems and the fix plan | *Audit › Status* (what is still open), then the 12 Nov findings |
 | Config schema and bindings JSON | *User guide › Shortcuts*, `Core/Bindings.swift` (header comment), `Core/ConfigModel.swift` |
 | Event pipeline | `Core/EventBus.swift`, `Modules/Mouse/ButtonMapper.swift` |
 | Strip | `Modules/Strip/StripController.swift` and the pure files beside it |
@@ -310,9 +305,11 @@ Each binding has a trigger and an action:
   `key` + `modifiers`, `direction` of `click`, `hold`, `left`, `right`, `up` or `down`,
   `drag_threshold_px`).
 - Actions: `remap`, `keystroke` (`key`, `modifiers`), `tap_hold` (`tap`, `hold`, `threshold_ms`),
-  `window`, `strip`, `system` (`action`), `pause` and `toggle_shelf`.
+  `window`, `strip`, `system` (`action`), `pause`, `toggle_shelf` and `grab_text`.
 - `apps` limits a `remap` to those bundle ids (`com.example.*` works); empty means everywhere.
 - A binding with `"enabled": false` is kept but does nothing.
+- Caps Lock rules work by mapping Caps Lock to F18 with `hidutil` while a rule needs it (removed on quit).
+  If Direttur crashes, Caps Lock stays mapped until the next launch or a restart.
 
 Older files are read as before and written in the new shape the next time Direttur saves. There are
 no keyboard profiles any more: a file that has several keeps only the active one when it is saved.
@@ -334,9 +331,14 @@ and ⌘[ / ⌘]. Resuming by hand doesn't override an app on the list; pausing b
 ### Window shortcuts
 
 Out of the box only the everyday ones are bound: **⌃⌥ ← → ↑ ↓** for halves, **⌃⌥ U / I / J / K** for
-quarters, **⌃⌥↩** Maximize and **⌃⌥C** Center. Every other action (thirds, Almost Maximize, Larger /
-Smaller, Next / Previous Display, Undo…) is still there to bind under **Settings → Windows**, and
-**Restore Rectangle Defaults** binds the full Rectangle set.
+quarters, **⌃⌥↩** Maximize, **⌃⌥C** Center and **⌃⌥⌘ ← / →** Previous / Next Display. Every other
+action (thirds, Almost Maximize, Larger / Smaller, Undo…) is still there to bind under
+**Settings → Input → Shortcuts**, and **Restore Rectangle Defaults** binds the full Rectangle set.
+
+- **Display moves.** ⌃⌥⌘ → moves the window to the display on the right (or below), ⌃⌥⌘ ← to the one on
+  the left (or above), following the arrangement in System Settings; with no display there, nothing
+  happens. The window glides, and joins that display's strip if it has one. Older config files get these
+  keys only where they were free.
 
 - **Cycling.** Pressing a half again steps it through ½ → ⅔ → ⅓. Moving the window in between starts
   again at ½. Optionally, a press after ⅓ moves the window on to the next display in that direction.
@@ -392,7 +394,8 @@ the same result as off the strip, while the window stays on the strip:
 | Next / Previous Display | Joins that display's strip (leaves the strip if it's off there) |
 | Undo | Reverts the last of these changes |
 
-(Only Maximize and Center have shortcuts by default; bind the others under **Settings → Windows**.)
+(Only Maximize, Center and Next / Previous Display have shortcuts by default; bind the others under
+**Settings → Input → Shortcuts**.)
 
 Halves, thirds, fourths and corners place a window at a fixed spot on the screen, which the strip can't
 keep, so they take the window off the strip; Undo right after puts it back where it was. *Float / Tile
@@ -442,9 +445,9 @@ strip straight away. A window peeking in from the edge is parked instead when mo
 neighbouring display than on its own. Swiping or Option-scrolling over a display with no strip windows
 does nothing. The layout is remembered per display setup ("laptop only", "laptop + external"…), so
 undocking and docking again puts every window back on its display, in order, at its width.
+Displays are told apart by the system's display UUID, so two identical monitors keep separate strips.
 If Direttur crashes or is force-quit while the strip is on, the next launch brings any stranded windows
-back onto the main display. **Gather Off-Screen Windows** in the menu does the same at any time (it
-leaves the strip's own parked windows alone).
+back onto the main display.
 
 Known limits: fixed-size windows (such as System Settings), dialogs, minimized and full-screen windows
 stay free-floating; only windows on the current Space are managed.
@@ -589,23 +592,12 @@ Links that change settings (`module/…`, `pause`, `resume`, `toggle-pause`) als
 input (copy, paste, middle-click, back, forward, tab switching) ask too, unless **Let links change settings
 without asking** is on (`links_may_change_settings` in `config.json`).
 
-#### Notes on this version (not yet confirmed on a live build)
-
-- **Display moves** are ⌃⌥⌘ ← / →. They follow the physical arrangement (right then below for next,
-  left then above for previous), and do nothing when there is no neighbouring display. Upgrading adds them
-  to config version 7 only where the keys are free.
-- **Display ids** are now the system display UUID. Saved layouts and disabled-display lists are migrated
-  on first launch; identical monitors no longer share an id.
-- **Caps Lock** rules are applied by mapping Caps Lock to F18 with `hidutil` at launch (removed on quit).
-  If Direttur crashes, Caps Lock stays remapped until the next launch or a restart.
-- **Spaces**: only windows on the current Space are adopted on rescan.
-
 ### Menu bar and settings window
 
 Click the menu bar icon for the popover. At the top is Direttur's status with a pause button. Below
 that are three tiles in a row: Input (Keyboard, Mouse and Windows together), Strip and Shelf. Click a tile to turn
-it on or off, or click the small sliders icon on it to open its settings. Then come Pause, Clean Keyboard and
-Gather Off-Screen Windows, with Settings and Quit at the bottom. A banner appears at the top when
+it on or off, or click the small sliders icon on it to open its settings. Then come Pause and Clean Keyboard,
+with Settings and Quit at the bottom. A banner appears at the top when
 permissions are missing, input processing has stopped, or Direttur is paused (by you, or because an
 app on the auto-pause list is in front). Right-click the icon for
 a shorter menu.
@@ -627,7 +619,7 @@ side-button drags only when a mouse button has an action, scrolling only for smo
 direction or the strip's Option-scroll. The shelf's hover check does nothing away from the top of the
 screen, and background timers (clipboard, permissions) let macOS batch their wake-ups.
 
-If you only use a trackpad, switching off **Mouse → Smooth scrolling** keeps scroll events away from
+If you only use a trackpad, switching off **Input → Options → Smooth scrolling** keeps scroll events away from
 Direttur. If you don't use the strip overview, switching off its swipe-up gesture stops Direttur
 reading the trackpad while the strip is on.
 
@@ -667,8 +659,6 @@ uses [create-dmg](https://github.com/create-dmg/create-dmg) for a drag-to-Applic
 layout when it's installed (`brew install create-dmg`), falling back to plain
 `hdiutil` otherwise.
 
-#
-
 ---
 
 # Design notes and history
@@ -676,7 +666,7 @@ layout when it's installed (`brew install create-dmg`), falling back to plain
 Condensed from the original build plan (`build.md`, about 2,000 lines of plan, code samples and dated addenda; the
 full text is in git history). Addenda marked "not yet built or run" describe changes nobody has compiled.
 
-### 1. Goals & Non-Goals
+### Goals and non-goals
 
 #### Goals
 - Replace Karabiner-Elements, Rectangle, and Mac Mouse Fix with a single app
@@ -694,7 +684,7 @@ full text is in git history). Addenda marked "not yet built or run" describe cha
 
 ---
 
-### 2. Technology Decisions
+### Technology decisions
 
 | Concern | Choice | Reason |
 |---|---|---|
@@ -715,7 +705,7 @@ All three tools' core functionality (`CGEventTap`, `AXUIElement`, DriverKit) is 
 
 ---
 
-### 4. Entitlements & Permissions
+### Entitlements and permissions
 
 #### Direttur.entitlements
 ```xml
@@ -751,7 +741,7 @@ On first launch, and every launch until granted:
 
 ---
 
-### 17. Key Reference: macOS API Cheatsheet
+### macOS API cheatsheet
 
 #### CGEventTap
 
@@ -837,10 +827,6 @@ SMAppService.mainApp.status        // .enabled, .requiresApproval, .notFound, .n
 
 ---
 
-*End of build plan. Start with Phase 1 — get the skeleton and permissions flow working before touching any remapping logic.*
-
----
-
 ### Addendum: Strip module (`Direttur/Modules/Strip/`)
 
 Added after the original plan. `StripController` owns one ordered strip per display and moves real
@@ -887,7 +873,7 @@ if the file survived.
 - [ ] Drag an item from the tray into Finder, Mail and a text editor.
 - [ ] Rename or move an original: the item still opens. Delete it: the item greys out.
 - [ ] Quick Look, Show in Finder, Copy, Share and Remove from the context menu.
-- [ ] Click the tab, or press ⌃⌥S; click elsewhere to close.
+- [ ] Click the tab, or press the shelf shortcut if one is set; click elsewhere to close.
 - [ ] Hover trigger opens after the delay and closes when the pointer leaves.
 - [ ] Count tab appears with items and disappears when the shelf is empty.
 - [ ] Works over a full-screen app and across Spaces; never takes focus from the app in front.
@@ -983,7 +969,7 @@ A switched-off binding cannot be stored in the module fields (window and strip s
 **UI.** New Shortcuts pane (`UI/Settings/ShortcutsSettingsView.swift`: list, filters, search, switch per
 row, `InputBindingEditor`). The Keyboard pane keeps only the module switch and Keyboard Cleaning. The
 Windows, Strip, Shelf, General and Mouse panes still edit the module fields directly, which is the same
-data. Settings tabs are ⌘1…⌘7.
+data. Settings tabs were ⌘1…⌘7 (now ⌘1–⌘4, see *One Input pane* below).
 
 **Not done.** The engines still read the per-module projection. A later step could have a single router
 match triggers against the binding list and call the owning module; the tap-hold engine and the mouse
@@ -1237,12 +1223,6 @@ shelf, toast and convert ring and defers constraint requests made mid-pass, whic
 
 ---
 
-> **Note (Nov 2026):** the audit changes (display ids, Caps Lock via F18, spatial display moves, input
-> pipeline) were written without a compiler or test run. Treat this document's behaviour descriptions as
-> unverified until the project has been built and `xcodebuild test` passes.
-
----
-
 ### Addendum: terminal bookmarks — 12 November 2026 (not yet built or run)
 
 - `ShelfConfig.terminalBookmarks` (`shelf.terminal_bookmarks`, `[TerminalBookmark]` with `id`, `name`,
@@ -1291,12 +1271,60 @@ shelf, toast and convert ring and defers constraint requests made mid-pass, whic
 - Still to check on a build: the swipe needs the **Mouse** module on (it runs in `MouseModule`), and whether
   `CGAssociateMouseAndMouseCursorPosition(0)` freezes the pointer for a background app.
 
+### Addendum: multi-display overview — 14 November 2026 (not yet built or run)
+
+- `OverviewController` now owns one `OverviewPanel` + `OverviewView` per display (`show(displays:keyDisplayID:thumbnails:)`
+  with `OverviewController.Display`); it keeps the per-display item lists and the shared thumbnails.
+- Cross-display drag: a view whose dragged card leaves its bounds hides the card and reports the global pointer
+  (`onDragOutside`); the controller shows a ghost panel (`NSPanel`, level above the panels, ignores mouse) and lights
+  the ring under the pointer (`setDropHighlight`). On release outside (`onDropOutside`) the controller finds the
+  display, computes the ring slot (`insertionIndex`), calls `onMove`, then `reload`s both rings. A failed move
+  calls `restoreCards`.
+- `StripController`: `toggleOverview` builds every enabled display's items (displays with the strip off are left
+  out; empty strips are included so they can be drop targets); `overviewReordered(displayID, keys)`;
+  `overviewMoved(key, to:, at:)` moves the item between `Strip`s like `moveToAdjacentDisplay` but at a chosen index.
+  `overviewDisplay` is gone.
+- Not done: the other ring does not open a gap where the window will land; the keyboard only drives one ring.
+
 ---
 
 # Audit (12 Nov 2026)
 
+### Status (28 Nov 2026)
 
-12 November 2026
+Steps 1–9 of the fix plan were committed on 12 Nov 2026 and the app has been in daily use since. The
+findings below are kept as written; this is where each one stands.
+
+**Fixed.** All of 1.1 (Step 2). In 1.2: the double activation, wrong-window fallback and reacting to its
+own raises (Step 3); app-made moves counted as drags (Step 4); repeated re-layouts (debounced in Step 8).
+In 1.3: display ids, other Spaces' windows, undebounced display changes (Step 8); a glide hiding drags on
+another display (Step 4 removed the move observers). In 1.4: display lookups (cached, Step 8), the
+notification flood (Step 4), hung apps stalling glides (back-off, Step 8). In 2.1: the uncommitted tree
+(Step 1), Caps Lock, `install.sh` and scroll direction (Step 6), held shortcuts (Step 5). In 2.2: links
+changing settings and logging content (Step 7), hold actions firing on release and drag scrolling paced
+by polling rate (Step 6), window shortcuts passing key-up (Step 5). In 2.3: locks per event and key
+parsing per keystroke (Step 5), drag-pasteboard queries and endless permission polling (Step 8), a new
+event source per scroll frame (now one shared source). In 2.4: the Xcode version in `project.yml` (16.0)
+and the stale docs (merged into this file).
+
+**Still open.**
+- Key sequences still erase earlier keys with Backspace (`ComplexModificationEngine`).
+- The tap-hold timer still uses `Date()` rather than a monotonic clock.
+- Per-app remaps and a front-app change between key-down and key-up: not rechecked.
+- Gestures and keyboard actions can still pick different displays: the overview uses the pointer's display
+  only when opened by a gesture, otherwise the focused window's (`activeDisplayID`).
+- The glide's display link still uses the main screen (`DisplayTicker`).
+- Parking with stacked or three-display layouts: not rechecked.
+- The shelf hover trigger is still a global mouse-moved monitor.
+- Quit on Close and the strip still create two Accessibility observers per app.
+- Document conversions still run on the main thread (`FileConverter`, `MainActor.run`).
+- Smooth scrolling still uses the deprecated `CVDisplayLink`.
+- Shortcuts still live in two shapes (the single shortcut table of Step 5 was not built; Step 5 made the
+  existing path cheaper instead).
+- `StripController` was not split and is now 1,829 lines.
+- No tests yet for app activation, `WindowModule` or `LinkRouter`.
+
+### Findings (12 Nov 2026)
 
 Covers the strip on multiple displays, Dock-click glitches, and a wider pass over the input core,
 keyboard, mouse, windows, shelf, convert, links, permissions and the build setup.
@@ -1509,18 +1537,3 @@ move focus between displays instead, this step changes.
 
 Steps 2–4 address the reported problems. Steps 5–6 fix the remaining user-visible bugs. Steps 7–9
 are hardening and speed.
-
-## Multi-display overview — 14 November 2026 (not yet built or run)
-
-- `OverviewController` now owns one `OverviewPanel` + `OverviewView` per display (`show(displays:keyDisplayID:thumbnails:)`
-  with `OverviewController.Display`); it keeps the per-display item lists and the shared thumbnails.
-- Cross-display drag: a view whose dragged card leaves its bounds hides the card and reports the global pointer
-  (`onDragOutside`); the controller shows a ghost panel (`NSPanel`, level above the panels, ignores mouse) and lights
-  the ring under the pointer (`setDropHighlight`). On release outside (`onDropOutside`) the controller finds the
-  display, computes the ring slot (`insertionIndex`), calls `onMove`, then `reload`s both rings. A failed move
-  calls `restoreCards`.
-- `StripController`: `toggleOverview` builds every enabled display's items (displays with the strip off are left
-  out; empty strips are included so they can be drop targets); `overviewReordered(displayID, keys)`;
-  `overviewMoved(key, to:, at:)` moves the item between `Strip`s like `moveToAdjacentDisplay` but at a chosen index.
-  `overviewDisplay` is gone.
-- Not done: the other ring does not open a gap where the window will land; the keyboard only drives one ring.
