@@ -107,4 +107,34 @@ final class ConvertTests: XCTestCase {
         let pdf = try FileConverter.writeImage(FileConverter.loadImage(png), from: png, as: .pdf)
         XCTAssertTrue(FileManager.default.fileExists(atPath: pdf.path))
     }
+
+    func testRTFConvertsToTextAndDocxOffTheMainThread() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("note.rtf")
+        let original = NSAttributedString(string: "Hello from a background thread")
+        let rtf = try original.data(from: NSRange(location: 0, length: original.length),
+                                    documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+        try rtf.write(to: source)
+
+        let outputs = try await Task.detached(priority: .userInitiated) { () async throws -> [URL] in
+            XCTAssertFalse(Thread.isMainThread)
+            let text = try await FileConverter.convert(source, to: .txt)
+            let docx = try await FileConverter.convert(source, to: .docx)
+            return text + docx
+        }.value
+
+        XCTAssertEqual(outputs.map(\.lastPathComponent), ["note.txt", "note.docx"])
+        XCTAssertTrue(try String(contentsOf: outputs[0], encoding: .utf8).contains("Hello from a background thread"))
+        XCTAssertGreaterThan(try Data(contentsOf: outputs[1]).count, 0)
+    }
+
+    func testOnlyWebKitAndViewBackedStepsStayOnTheMainThread() {
+        XCTAssertTrue(FileConverter.readsOnMainThread(folder.appendingPathComponent("a.HTML")))
+        XCTAssertFalse(FileConverter.readsOnMainThread(folder.appendingPathComponent("a.docx")))
+        XCTAssertTrue(FileConverter.writesOnMainThread(.pdf))
+        XCTAssertFalse(FileConverter.writesOnMainThread(.docx))
+        XCTAssertFalse(FileConverter.writesOnMainThread(.txt))
+    }
 }

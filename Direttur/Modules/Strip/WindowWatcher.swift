@@ -7,7 +7,138 @@ protocol WindowWatcherDelegate: AnyObject {
     func watcher(_ watcher: WindowSource, windowFocused key: String)
 }
 
-/// Follows windows across all running apps using Accessibility observers.
+/// One Accessibility observer per app, shared by everything that wants window notifications (the strip's
+/// `WindowWatcher` and `QuitOnClose`). Main thread only. The hub owns the `AXObserver` and its run loop source
+/// (main run loop, common modes), counts which clients want which notification on which element, registers
+/// each (element, notification) once, and tears the observer down when the last client lets go of the app.
+final class AXAppObserverHub {
+    static let shared = AXAppObserverHub()
+
+    /// A subscriber. Keep it for as long as you want events; identity is what the hub counts.
+    final class Client {
+        let handler: (_ element: AXUIElement, _ notification: String) -> Void
+        init(_ handler: @escaping (_ element: AXUIElement, _ notification: String) -> Void) {
+            self.handler = handler
+        }
+    }
+
+    private final class Registration {
+        let element: AXUIElement
+        let notification: String
+        /// Registered on the application element: delivered whatever element the event names
+        /// (`kAXFocusedWindowChangedNotification` names the window).
+        let appLevel: Bool
+        var clients: [Client] = []
+        /// False if the system refused the registration; the next subscriber tries again.
+        var isActive = false
+        init(element: AXUIElement, notification: String, appLevel: Bool) {
+            self.element = element
+            self.notification = notification
+            self.appLevel = appLevel
+        }
+        func matches(element other: AXUIElement, notification name: String, appLevel isApp: Bool) -> Bool {
+            notification == name && appLevel == isApp && (appLevel || CFEqual(element, other))
+        }
+    }
+
+    private final class Entry {
+        let observer: AXObserver
+        var registrations: [Registration] = []
+        init(observer: AXObserver) { self.observer = observer }
+    }
+
+    private var entries: [pid_t: Entry] = [:]
+
+    private var refcon: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
+
+    /// Asks for `notifications` on `element` (the application element when `appLevel`) of the app `pid`.
+    /// Creates the app's observer on first use. Returns false if no observer could be created.
+    @discardableResult
+    func subscribe(_ client: Client, pid: pid_t, element: AXUIElement, appLevel: Bool,
+                   notifications: [String]) -> Bool {
+        guard let entry = entry(for: pid) else { return false }
+        for name in notifications {
+            let registration: Registration
+            if let existing = entry.registrations.first(where: {
+                $0.matches(element: element, notification: name, appLevel: appLevel)
+            }) {
+                registration = existing
+            } else {
+                registration = Registration(element: element, notification: name, appLevel: appLevel)
+                entry.registrations.append(registration)
+            }
+            if !registration.clients.contains(where: { $0 === client }) { registration.clients.append(client) }
+            if !registration.isActive {
+                let result = AXObserverAddNotification(entry.observer, element, name as CFString, refcon)
+                registration.isActive = result == .success || result == .notificationAlreadyRegistered
+            }
+        }
+        return true
+    }
+
+    /// Drops everything `client` asked for on the app `pid`. The observer goes when nobody is left.
+    func unsubscribe(_ client: Client, pid: pid_t) {
+        guard let entry = entries[pid] else { return }
+        entry.registrations.removeAll { registration in
+            registration.clients.removeAll { $0 === client }
+            guard registration.clients.isEmpty else { return false }
+            if registration.isActive {
+                _ = AXObserverRemoveNotification(entry.observer, registration.element, registration.notification as CFString)
+            }
+            return true
+        }
+        if entry.registrations.isEmpty { tearDown(pid) }
+    }
+
+    /// Drops everything `client` asked for, on every app.
+    func unsubscribeAll(_ client: Client) {
+        for pid in Array(entries.keys) { unsubscribe(client, pid: pid) }
+    }
+
+    /// Number of apps with a live observer (for tests and diagnostics).
+    var observedAppCount: Int { entries.count }
+
+    private func entry(for pid: pid_t) -> Entry? {
+        if let entry = entries[pid] { return entry }
+        var created: AXObserver?
+        guard AXObserverCreate(pid, AXAppObserverHub.callback, &created) == .success, let observer = created else {
+            return nil
+        }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        let entry = Entry(observer: observer)
+        entries[pid] = entry
+        return entry
+    }
+
+    private func tearDown(_ pid: pid_t) {
+        guard let entry = entries.removeValue(forKey: pid) else { return }
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(entry.observer), .commonModes)
+    }
+
+    private static let callback: AXObserverCallback = { observer, element, notification, refcon in
+        guard let refcon else { return }
+        let hub = Unmanaged<AXAppObserverHub>.fromOpaque(refcon).takeUnretainedValue()
+        hub.dispatch(observer: observer, element: element, notification: notification as String)
+    }
+
+    private func dispatch(observer: AXObserver, element: AXUIElement, notification: String) {
+        guard let entry = entries.values.first(where: { CFEqual($0.observer, observer) }) else { return }
+        let named = entry.registrations.filter { $0.notification == notification }
+        var matching = named.filter { $0.appLevel || CFEqual($0.element, element) }
+        // A destroyed element may no longer compare equal to the one registered: tell everyone who
+        // listens for this notification on the app, as the per-client observers used to.
+        if matching.isEmpty { matching = named }
+        var targets: [Client] = []
+        for registration in matching {
+            for client in registration.clients where !targets.contains(where: { $0 === client }) {
+                targets.append(client)
+            }
+        }
+        for client in targets { client.handler(element, notification) }
+    }
+}
+
+/// Follows windows across all running apps using Accessibility observers (shared through `AXAppObserverHub`).
 /// Everything runs on the main run loop, so delegate calls happen on the main thread.
 final class WindowWatcher {
 
@@ -15,7 +146,11 @@ final class WindowWatcher {
     var excludedBundleIds: Set<String> = []
     private(set) var isRunning = false
 
-    private var observers: [pid_t: AXObserver] = [:]
+    /// Apps this watcher has subscribed to on the hub.
+    private var observedPIDs: Set<pid_t> = []
+    private lazy var hubClient: AXAppObserverHub.Client = AXAppObserverHub.Client { [weak self] element, notification in
+        self?.handle(element: element, notification: notification)
+    }
     private var known: [String: AXManagedWindow] = [:]
     private var workspaceTokens: [NSObjectProtocol] = []
     private let ownPID = ProcessInfo.processInfo.processIdentifier
@@ -63,10 +198,8 @@ final class WindowWatcher {
         isRunning = false
         for token in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
         workspaceTokens.removeAll()
-        for observer in observers.values {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
-        }
-        observers.removeAll()
+        AXAppObserverHub.shared.unsubscribeAll(hubClient)
+        observedPIDs.removeAll()
         known.removeAll()
     }
 
@@ -91,29 +224,21 @@ final class WindowWatcher {
         return true
     }
 
-    private var refcon: UnsafeMutableRawPointer {
-        Unmanaged.passUnretained(self).toOpaque()
-    }
-
     private func observe(_ app: NSRunningApplication) -> [ManagedWindow] {
         let pid = app.processIdentifier
         let axApp = AXUIElementCreateApplication(pid)
 
-        if observers[pid] == nil {
-            var created: AXObserver?
-            guard AXObserverCreate(pid, WindowWatcher.callback, &created) == .success, let observer = created else {
-                return []
-            }
+        if !observedPIDs.contains(pid) {
             let appNotifications = [
                 kAXWindowCreatedNotification,
                 kAXFocusedWindowChangedNotification,
                 kAXApplicationActivatedNotification,
             ]
-            for notification in appNotifications {
-                _ = AXObserverAddNotification(observer, axApp, notification as CFString, refcon)
+            guard AXAppObserverHub.shared.subscribe(hubClient, pid: pid, element: axApp, appLevel: true,
+                                                    notifications: appNotifications) else {
+                return []
             }
-            CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
-            observers[pid] = observer
+            observedPIDs.insert(pid)
         }
 
         var result: [ManagedWindow] = []
@@ -129,22 +254,21 @@ final class WindowWatcher {
         guard !excludedBundleIds.contains(window.bundleId), window.isEligible else { return nil }
         known[window.key] = window
 
-        if let observer = observers[window.pid] {
+        if observedPIDs.contains(window.pid) {
             let windowNotifications = [
                 kAXUIElementDestroyedNotification,
                 kAXWindowMiniaturizedNotification,
                 kAXWindowDeminiaturizedNotification,
             ]
-            for notification in windowNotifications {
-                _ = AXObserverAddNotification(observer, element, notification as CFString, refcon)
-            }
+            AXAppObserverHub.shared.subscribe(hubClient, pid: window.pid, element: element, appLevel: false,
+                                              notifications: windowNotifications)
         }
         return window
     }
 
     private func forget(pid: pid_t) {
-        if let observer = observers.removeValue(forKey: pid) {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        if observedPIDs.remove(pid) != nil {
+            AXAppObserverHub.shared.unsubscribe(hubClient, pid: pid)
         }
         for (key, window) in known where window.pid == pid {
             known[key] = nil
@@ -153,12 +277,6 @@ final class WindowWatcher {
     }
 
     // MARK: - Notifications
-
-    private static let callback: AXObserverCallback = { _, element, notification, refcon in
-        guard let refcon else { return }
-        let watcher = Unmanaged<WindowWatcher>.fromOpaque(refcon).takeUnretainedValue()
-        watcher.handle(element: element, notification: notification as String)
-    }
 
     /// The key of a window we already track. It must not scan every window on the fast path.
     private func knownKey(for element: AXUIElement) -> String? {

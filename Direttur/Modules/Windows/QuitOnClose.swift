@@ -12,7 +12,11 @@ final class QuitOnClose {
 
     private var isRunning = false
     private var excluded: Set<String> = []
-    private var observers: [pid_t: AXObserver] = [:]
+    /// Apps subscribed to on the shared hub (one Accessibility observer per app, shared with the strip).
+    private var observed: Set<pid_t> = []
+    private lazy var hubClient: AXAppObserverHub.Client = AXAppObserverHub.Client { [weak self] element, notification in
+        self?.handle(element, notification)
+    }
     /// Every window seen per app, on any Space. Accessibility lists only the current Space's windows,
     /// so these are what tell Direttur an app still has a window somewhere else.
     private var seen: [pid_t: [AXUIElement]] = [:]
@@ -67,21 +71,21 @@ final class QuitOnClose {
         isRunning = false
         for token in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
         workspaceTokens.removeAll()
-        for pid in Array(observers.keys) { forget(pid) }
+        for pid in Array(observed) { forget(pid) }
     }
 
     private func rescan() {
         guard isRunning else { return }
-        for (pid, observer) in observers {
-            for window in Self.windows(of: AXUIElementCreateApplication(pid)) { watch(window, pid: pid, with: observer) }
+        for pid in observed {
+            for window in Self.windows(of: AXUIElementCreateApplication(pid)) { watch(window, pid: pid) }
         }
     }
 
     private func forget(_ pid: pid_t) {
         pendingChecks.removeValue(forKey: pid)?.cancel()
         seen[pid] = nil
-        if let observer = observers.removeValue(forKey: pid) {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        if observed.remove(pid) != nil {
+            AXAppObserverHub.shared.unsubscribe(hubClient, pid: pid)
         }
     }
 
@@ -93,42 +97,33 @@ final class QuitOnClose {
         app.activationPolicy == .regular && app.processIdentifier != ownPID && !app.isTerminated
     }
 
-    private var refcon: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
-
     private func observe(_ app: NSRunningApplication) {
         let pid = app.processIdentifier
-        guard observers[pid] == nil else { return }
-        var created: AXObserver?
-        guard AXObserverCreate(pid, QuitOnClose.callback, &created) == .success, let observer = created else { return }
+        guard !observed.contains(pid) else { return }
         let axApp = AXUIElementCreateApplication(pid)
-        _ = AXObserverAddNotification(observer, axApp, kAXWindowCreatedNotification as CFString, refcon)
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
-        observers[pid] = observer
-        for window in Self.windows(of: axApp) { watch(window, pid: pid, with: observer) }
+        guard AXAppObserverHub.shared.subscribe(hubClient, pid: pid, element: axApp, appLevel: true,
+                                                notifications: [kAXWindowCreatedNotification]) else { return }
+        observed.insert(pid)
+        for window in Self.windows(of: axApp) { watch(window, pid: pid) }
     }
 
-    private func watch(_ window: AXUIElement, pid: pid_t, with observer: AXObserver) {
+    private func watch(_ window: AXUIElement, pid: pid_t) {
         var list = seen[pid] ?? []
         guard !list.contains(where: { CFEqual($0, window) }) else { return }
         list.append(window)
         seen[pid] = list
-        _ = AXObserverAddNotification(observer, window, kAXUIElementDestroyedNotification as CFString, refcon)
-    }
-
-    private static let callback: AXObserverCallback = { _, element, notification, refcon in
-        guard let refcon else { return }
-        let owner = Unmanaged<QuitOnClose>.fromOpaque(refcon).takeUnretainedValue()
-        owner.handle(element, notification as String)
+        AXAppObserverHub.shared.subscribe(hubClient, pid: pid, element: window, appLevel: false,
+                                          notifications: [kAXUIElementDestroyedNotification])
     }
 
     private func handle(_ element: AXUIElement, _ notification: String) {
         guard isRunning else { return }
         var pid: pid_t = 0
-        guard AXUIElementGetPid(element, &pid) == .success, let observer = observers[pid] else { return }
+        guard AXUIElementGetPid(element, &pid) == .success, observed.contains(pid) else { return }
         switch notification {
         case kAXWindowCreatedNotification:
             pendingChecks.removeValue(forKey: pid)?.cancel()
-            watch(element, pid: pid, with: observer)
+            watch(element, pid: pid)
         case kAXUIElementDestroyedNotification:
             scheduleCheck(pid)
         default:

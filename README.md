@@ -631,8 +631,10 @@ When you add or move UI files, run `xcodegen generate` again so Xcode picks them
 Every event Direttur intercepts passes through it before the app gets it, so the busy streams are only
 requested when a setting uses them: window drags only for *Snap windows when dragged to screen edges*,
 side-button drags only when a mouse button has an action, scrolling only for smooth scrolling, scroll
-direction or the strip's Option-scroll. The shelf's hover check does nothing away from the top of the
-screen, and background timers (clipboard, permissions) let macOS batch their wake-ups.
+direction or the strip's Option-scroll. The shelf's hover trigger (on by default) listens for pointer movement
+anywhere, so Direttur wakes on every move; it returns at once away from the top of the screen, but if you don't
+use hover to open the shelf, switch it off in the Shelf settings. Background timers (clipboard, permissions)
+let macOS batch their wake-ups.
 
 If you only use a trackpad, switching off **Input → Options → Smooth scrolling** keeps scroll events away from
 Direttur. If you don't use the strip overview, switching off its swipe-up gesture stops Direttur
@@ -1405,6 +1407,30 @@ Nothing here could be built or tested where it was written; run the tests first.
 - **Tests.** `SequenceAndClockEngineTests` (`TapHoldEngineTests.swift`) and `KeyRemapperFollowTests`
   (`KeyRemapperTests.swift`).
 
+### Addendum: speed fixes — 28 November 2026 (not yet built or run)
+
+- **Document conversions** (`FileConverter`). `convertDocument` and `writeDocument` are now `async` and no longer
+  run under `MainActor.run`. Reading (RTF, DOC, DOCX, ODT, plain text, Markdown) and writing TXT, RTF, DOCX and
+  ODT run on the caller's background task. Two steps still hop to the main thread, on purpose: reading HTML or
+  web archives (`NSAttributedString(url:)` uses WebKit, `readsOnMainThread`) and writing PDF (`NSPrintOperation`
+  with an `NSTextView`) or HTML (`writesOnMainThread`). A view-free TextKit PDF renderer was not written because
+  page breaks could not be compared without running it; so long documents converted to PDF still lay out on the
+  main thread. Test: `testRTFConvertsToTextAndDocxOffTheMainThread`.
+- **Accessibility observers.** `AXAppObserverHub` (in `WindowWatcher.swift`) owns one `AXObserver` per app, adds the
+  run loop source to the main loop, registers each (element, notification) once with a client count, delivers each
+  event to every client that asked for it, and removes the observer when the last client leaves the app.
+  `WindowWatcher` (app: window created, focused window changed, application activated; windows: destroyed,
+  miniaturized, deminiaturized) and `QuitOnClose` (app: window created; windows: destroyed) both use it.
+  Delivery of a window-level notification falls back to all listeners of that notification on the app if the
+  element no longer compares equal (a destroyed element).
+- **Shelf hover: not changed.** The plan was an invisible tracking panel per display. A window only gets
+  mouse-entered events if it accepts mouse events, and then it also takes the clicks: on displays without a notch
+  the tab zone is 200 pt of the menu bar, which would stop working, and clicks on the tab would no longer reach the
+  global `leftMouseDown` monitor that opens the shelf. Closing the open tray when the pointer leaves also relies on
+  the monitor seeing the pointer anywhere. Doing it properly means forwarding clicks from the panel (or an event
+  tap), which changes click behaviour, so it was left for a decision. The monitor is only installed while the
+  hover trigger is on.
+
 ---
 
 # Audit (12 Nov 2026)
@@ -1427,15 +1453,18 @@ event source per scroll frame (now one shared source). In 2.4: the Xcode version
 and the stale docs (merged into this file). The glide's display link using the main screen (animation pass, 28 Nov).
 Key sequences erasing earlier keys with Backspace (keys are now held back, 28 Nov). The tap-hold timer
 using `Date()` (monotonic clock and a press number for stale timers, 28 Nov). Per-app remaps leaving a key
-down after a front-app change (a key-up now follows its key-down, 28 Nov).
+down after a front-app change (a key-up now follows its key-down, 28 Nov). Document conversions on the main
+thread (reading and writing now run in the background; only HTML input and PDF/HTML output hop to main, 28 Nov).
+Quit on Close and the strip creating two Accessibility observers per app (one shared `AXAppObserverHub`, 28 Nov).
 
 **Still open.**
 - Gestures and keyboard actions can still pick different displays: the overview uses the pointer's display
   only when opened by a gesture, otherwise the focused window's (`activeDisplayID`).
 - Parking with stacked or three-display layouts: not rechecked.
-- The shelf hover trigger is still a global mouse-moved monitor.
-- Quit on Close and the strip still create two Accessibility observers per app.
-- Document conversions still run on the main thread (`FileConverter`, `MainActor.run`).
+- The shelf hover trigger is still a global mouse-moved monitor (it wakes the main thread on every pointer move,
+  then returns at once away from the top edge). A tracking panel was not built: a panel that receives
+  mouse-entered events must also receive clicks, so it would swallow clicks on the menu bar's centre and on the
+  tab, which the click trigger reads through the global monitor today. See the 28 Nov addendum.
 - Smooth scrolling still uses the deprecated `CVDisplayLink`.
 - Shortcuts still live in two shapes (the single shortcut table of Step 5 was not built; Step 5 made the
   existing path cheaper instead).

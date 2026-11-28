@@ -20,7 +20,7 @@ enum FileConverter {
         case .pdf:
             return try await convertPDF(url, to: target)
         case .document:
-            return try await MainActor.run { try convertDocument(url, to: target) }
+            return try await convertDocument(url, to: target)
         case .video:
             return [try await convertVideo(url, to: target)]
         case .audio:
@@ -183,8 +183,7 @@ enum FileConverter {
                 text.append(pageText)
             }
             guard text.length > 0 else { throw ConvertError.failed("This PDF has no text (it may be scanned).") }
-            nonisolated(unsafe) let finished = NSAttributedString(attributedString: text)
-            let out = try await MainActor.run { try writeDocument(finished, nextTo: url, as: target) }
+            let out = try await writeDocument(NSAttributedString(attributedString: text), nextTo: url, as: target)
             return [out]
         default:
             throw ConvertError.unsupported
@@ -216,40 +215,86 @@ enum FileConverter {
         return try loadImage(url)
     }
 
-    // MARK: Documents (the text system wants the main thread)
+    // MARK: Documents
+    //
+    // Which text-system calls need the main thread:
+    //  - Reading HTML/web archives (`NSAttributedString(url:)` uses WebKit): main.
+    //  - Reading RTF/RTFD/DOC/DOCX/ODT/plain, and `data(from:documentAttributes:)` for txt/rtf/docx/odt: any thread.
+    //  - Writing HTML is kept on main to be safe (cheap, and the HTML writer is the one the docs warn about).
+    //  - PDF output goes through `NSPrintOperation` + `NSTextView` (a view): main.
 
-    @MainActor
-    static func convertDocument(_ url: URL, to target: ConvertTarget) throws -> [URL] {
-        let text: NSAttributedString
-        if ["md", "markdown", "txt", "text"].contains(url.pathExtension.lowercased()) {
-            text = NSAttributedString(string: try String(contentsOf: url, encoding: .utf8))
-        } else {
-            text = try NSAttributedString(url: url, options: [:], documentAttributes: nil)
-        }
-        return [try writeDocument(text, nextTo: url, as: target)]
+    /// Input types whose reader uses WebKit and so must run on the main thread.
+    static func readsOnMainThread(_ url: URL) -> Bool {
+        ["html", "htm", "xhtml", "shtml", "webarchive"].contains(url.pathExtension.lowercased())
     }
 
-    @MainActor
-    static func writeDocument(_ text: NSAttributedString, nextTo source: URL, as target: ConvertTarget) throws -> URL {
+    /// Output types whose writer needs the main thread (a text view or the HTML writer).
+    static func writesOnMainThread(_ target: ConvertTarget) -> Bool {
+        target == .pdf || target == .html
+    }
+
+    /// Converts a text document. Everything that can runs off the main thread; the HTML reader and the
+    /// PDF/HTML writers hop to it for their step only.
+    static func convertDocument(_ url: URL, to target: ConvertTarget) async throws -> [URL] {
+        if readsOnMainThread(url) {
+            let text = try await MainActor.run { MainThreadText(try readDocument(url)) }
+            return [try await writeDocument(text.value, nextTo: url, as: target)]
+        }
+        let text = try readDocument(url)
+        return [try await writeDocument(text, nextTo: url, as: target)]
+    }
+
+    /// Reads a document (plain text and Markdown as text). Not for HTML: see `readsOnMainThread`.
+    static func readDocument(_ url: URL) throws -> NSAttributedString {
+        if ["md", "markdown", "txt", "text"].contains(url.pathExtension.lowercased()) {
+            return NSAttributedString(string: try String(contentsOf: url, encoding: .utf8))
+        }
+        return try NSAttributedString(url: url, options: [:], documentAttributes: nil)
+    }
+
+    /// Writes `text` next to `source` in the target format, hopping to the main thread only if it must.
+    static func writeDocument(_ text: NSAttributedString, nextTo source: URL, as target: ConvertTarget) async throws -> URL {
         let out = ConvertOutput.url(nextTo: source, fileExtension: target.fileExtension)
+        if writesOnMainThread(target) {
+            let box = MainThreadText(text)
+            try await MainActor.run { try writeMainThreadFormat(box.value, to: out, as: target) }
+        } else {
+            try writeData(text, to: out, as: target)
+        }
+        return out
+    }
+
+    /// The formats that are safe off the main thread.
+    static func writeData(_ text: NSAttributedString, to out: URL, as target: ConvertTarget) throws {
         let range = NSRange(location: 0, length: text.length)
+        let type: NSAttributedString.DocumentType
         switch target {
         case .txt:
             try text.string.write(to: out, atomically: true, encoding: .utf8)
-        case .rtf:
-            try text.data(from: range, documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]).write(to: out)
-        case .docx:
-            try text.data(from: range, documentAttributes: [.documentType: NSAttributedString.DocumentType.officeOpenXML]).write(to: out)
-        case .odt:
-            try text.data(from: range, documentAttributes: [.documentType: NSAttributedString.DocumentType.openDocument]).write(to: out)
-        case .html:
-            try text.data(from: range, documentAttributes: [.documentType: NSAttributedString.DocumentType.html]).write(to: out)
-        case .pdf:
-            try printPDF(text, to: out)
-        default:
-            throw ConvertError.unsupported
+            return
+        case .rtf: type = .rtf
+        case .docx: type = .officeOpenXML
+        case .odt: type = .openDocument
+        case .html: type = .html
+        default: throw ConvertError.unsupported
         }
-        return out
+        try text.data(from: range, documentAttributes: [.documentType: type]).write(to: out)
+    }
+
+    @MainActor
+    private static func writeMainThreadFormat(_ text: NSAttributedString, to out: URL, as target: ConvertTarget) throws {
+        if target == .pdf {
+            try printPDF(text, to: out)
+        } else {
+            try writeData(text, to: out, as: target)
+        }
+    }
+
+    /// Carries an `NSAttributedString` between threads. The string is never touched by two threads at once:
+    /// it is handed over whole, and not used by the sender afterwards.
+    private struct MainThreadText: @unchecked Sendable {
+        let value: NSAttributedString
+        init(_ value: NSAttributedString) { self.value = value }
     }
 
     /// Lays the text out on Letter/A4 pages (whichever this Mac's region uses) and saves it as a PDF.
