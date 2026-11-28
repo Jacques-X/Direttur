@@ -12,6 +12,8 @@ final class OverviewController {
     struct Item {
         let key: String
         let title: String
+        /// The owning app's name, which the type-to-filter also searches.
+        let appName: String
         let icon: NSImage?
         /// The window's frame on the unscrolled strip.
         var stripFrame: CGRect
@@ -62,6 +64,12 @@ final class OverviewController {
     var onMove: ((String, String, Int) -> Bool)?
     /// The overview went away (for any reason).
     var onClose: (() -> Void)?
+    /// The user asked to close a window (the card's × button or ⌘W). The controller closes the real
+    /// window; its card has already left the row.
+    var onCloseWindow: ((String) -> Void)?
+    /// Whether a window is still open. Asked shortly after `onCloseWindow`: a window that refused to
+    /// close (an app asking to save, say) gets its card back.
+    var isWindowOpen: ((String) -> Bool)?
 
     private var panels: [String: OverviewPanel] = [:]
     private var views: [String: OverviewView] = [:]
@@ -71,12 +79,15 @@ final class OverviewController {
     private var thumbnails: [String: NSImage] = [:]
     /// A copy of the dragged card that follows the pointer across displays.
     private var ghost: NSPanel?
+    /// Counts openings, so a late check never touches a newer overview.
+    private var session = 0
 
     var isOpen: Bool { !panels.isEmpty }
 
     func show(displays: [Display], keyDisplayID: String?, thumbnails: [String: NSImage]) {
         close(animated: false)
         guard displays.contains(where: { !$0.items.isEmpty }) else { return }
+        session += 1
         self.thumbnails = thumbnails
         let multiple = displays.count > 1
 
@@ -90,6 +101,7 @@ final class OverviewController {
             panel.backgroundColor = .clear
             panel.hasShadow = false
             panel.hidesOnDeactivate = false
+            panel.acceptsMouseMovedEvents = true
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
             panel.setFrame(screen.frame, display: false)
 
@@ -111,6 +123,7 @@ final class OverviewController {
                 self.onReorder?(id, keys)
             }
             view.onDismiss = { [weak self] in self?.close(exit: .dismiss) }
+            view.onCloseCard = { [weak self] key in self?.closeCard(display: id, key: key) }
             if multiple {
                 view.onDragOutside = { [weak self] key, point in self?.dragOutside(from: id, key: key, at: point) }
                 view.onDragReturned = { [weak self] in self?.cancelGhost() }
@@ -196,6 +209,38 @@ final class OverviewController {
             }
         }
         onClose?()
+    }
+
+    // MARK: - Closing a window
+
+    /// The card leaves the row at once and the real window is asked to close. If it is still open after a
+    /// moment (an app asking to save, a window that cannot be closed), the card comes back.
+    private func closeCard(display id: String, key: String) {
+        guard var items = itemsByDisplay[id], let index = items.firstIndex(where: { $0.key == key }) else { return }
+        let item = items.remove(at: index)
+        itemsByDisplay[id] = items
+        views[id]?.removeCard(key)
+        onCloseWindow?(key)
+
+        let current = session
+        if itemsByDisplay.values.allSatisfy({ $0.isEmpty }) {
+            // That was the last window anywhere: nothing left to show.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, self.session == current, self.isOpen,
+                      self.itemsByDisplay.values.allSatisfy({ $0.isEmpty }) else { return }
+                self.close(exit: .fade)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, self.session == current, self.isOpen, let view = self.views[id],
+                  self.isWindowOpen?(key) == true else { return }
+            var restored = self.itemsByDisplay[id] ?? []
+            guard !restored.contains(where: { $0.key == key }) else { return }
+            let at = min(index, restored.count)
+            restored.insert(item, at: at)
+            self.itemsByDisplay[id] = restored
+            view.reload(items: restored, selected: at)
+        }
     }
 
     // MARK: - Dragging a window to another display
@@ -388,6 +433,8 @@ private final class OverviewView: NSView {
     var onSelect: ((String) -> Void)?
     var onReorder: (([String]) -> Void)?
     var onDismiss: (() -> Void)?
+    /// The user asked to close this card's window (× button or ⌘W).
+    var onCloseCard: ((String) -> Void)?
     /// A card is being dragged beyond this display (global screen point), back onto it, or dropped outside it.
     var onDragOutside: ((String, CGPoint) -> Void)?
     var onDragReturned: (() -> Void)?
@@ -453,6 +500,27 @@ private final class OverviewView: NSView {
     private var dragging = false
     private var snapWork: DispatchWorkItem?
 
+    // Type to filter.
+    private var query = ""
+    private let filterPill = CALayer()
+    private let filterText = CATextLayer()
+    private var filterActive: Bool { !query.isEmpty }
+
+    // The × button that shows on the card under the pointer.
+    private static let closeSize: CGFloat = 18
+    private let closeButton = CALayer()
+    private var hoverPoint: CGPoint?
+    /// The card the × button sits on right now (nil while it is hidden).
+    private var closeKey: String?
+    private var pressedClose: String?
+    private var trackingArea: NSTrackingArea?
+
+    // Panning the row while a card is dragged to an edge.
+    private var edgeTicker: DisplayTicker?
+    private var edgeVelocity: CGFloat = 0
+    private var edgeLast: CFTimeInterval = 0
+    private var lastDragPoint: CGPoint = .zero
+
     override var acceptsFirstResponder: Bool { true }
 
     /// All mouse input is handled here, not by the blur or the card container.
@@ -514,10 +582,60 @@ private final class OverviewView: NSView {
         emptyNote.frame = CGRect(x: 0, y: bounds.height / 2 - 12, width: bounds.width, height: 24)
         ringLayer.addSublayer(emptyNote)
 
+        filterPill.backgroundColor = NSColor(white: 0, alpha: 0.6).cgColor
+        filterPill.borderWidth = 1
+        filterPill.borderColor = NSColor(white: 1, alpha: 0.25).cgColor
+        filterPill.cornerRadius = 14
+        filterPill.zPosition = 6000
+        filterPill.isHidden = true
+        filterText.fontSize = 14
+        filterText.alignmentMode = .center
+        filterText.truncationMode = .end
+        filterText.foregroundColor = NSColor.white.cgColor
+        filterText.contentsScale = backing
+        filterPill.addSublayer(filterText)
+        ringLayer.addSublayer(filterPill)
+
+        let side = Self.closeSize
+        closeButton.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        closeButton.cornerRadius = side / 2
+        closeButton.backgroundColor = NSColor(white: 0, alpha: 0.7).cgColor
+        closeButton.borderWidth = 1
+        closeButton.borderColor = NSColor(white: 1, alpha: 0.5).cgColor
+        closeButton.zPosition = 3000
+        closeButton.opacity = 0
+        // The glyph is a white fill masked by the symbol, rendered at twice the points for a sharp edge.
+        let glyph = CALayer()
+        glyph.frame = CGRect(x: 4, y: 4, width: side - 8, height: side - 8)
+        glyph.backgroundColor = NSColor.white.cgColor
+        let configuration = NSImage.SymbolConfiguration(pointSize: (side - 8) * backing, weight: .bold)
+        if let symbol = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration),
+           let cgSymbol = symbol.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let mask = CALayer()
+            mask.frame = glyph.bounds
+            mask.contents = cgSymbol
+            mask.contentsGravity = .resizeAspect
+            mask.contentsScale = backing
+            glyph.mask = mask
+        }
+        closeButton.addSublayer(glyph)
+        ringLayer.addSublayer(closeButton)
+
         setItems(display.items, selected: display.selected)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: .zero,
+                                  options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
 
     // MARK: Items and geometry
 
@@ -566,6 +684,7 @@ private final class OverviewView: NSView {
     /// Replaces the row's windows (after one moved to or from another display).
     func reload(items: [OverviewController.Item], selected: Int) {
         animator.cancel()
+        stopEdgePan()
         snapWork?.cancel()
         for (_, card) in cards { card.removeFromSuperlayer() }
         cards.removeAll()
@@ -665,14 +784,157 @@ private final class OverviewView: NSView {
             let r = rect(for: key)
             card.position = toLayer(CGPoint(x: r.midX, y: r.midY))
             card.transform = CATransform3DIdentity
-            card.opacity = 1
+            card.opacity = matches(key) ? 1 : Self.dimmedOpacity
             card.zPosition = index == selectedIndex ? 100 : 1
             card.setSelected(index == selectedIndex)
         }
         let v = OverviewLayout.viewportRect(offset: visibleOffset, viewportSize: viewportSize, scale: scale,
                                             pan: pan, rowOrigin: rowOrigin)
         outline.frame = CGRect(x: v.minX, y: bounds.height - v.maxY, width: v.width, height: v.height)
+        placeCloseButton()
         CATransaction.commit()
+    }
+
+    // MARK: Filter
+
+    /// Cards that do not match the typed filter are drawn at this opacity.
+    private static let dimmedOpacity: Float = 0.25
+
+    private func matches(_ key: String) -> Bool {
+        guard filterActive, let item = itemsByKey[key] else { return true }
+        return OverviewLayout.matches(query: query, title: item.title, appName: item.appName)
+    }
+
+    /// Whether each card (in row order) passes the filter.
+    private func matchFlags() -> [Bool] { keys.map { matches($0) } }
+
+    /// The query changed: update the label, dim the others and jump to the first match.
+    private func queryChanged() {
+        updateFilterLabel()
+        if filterActive, let first = matchFlags().firstIndex(of: true) {
+            selectCard(first)
+        } else {
+            layoutAll(animated: true)
+        }
+    }
+
+    private func updateFilterLabel() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard filterActive else {
+            filterPill.isHidden = true
+            return
+        }
+        let text = matchFlags().contains(true) ? "Filter: \(query)" : "Filter: \(query)  (no match)"
+        let measured = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 14, weight: .medium)])
+        let height: CGFloat = 28
+        let width = min(ceil(measured.width) + 40, max(140, bounds.width - 96))
+        filterPill.frame = CGRect(x: (bounds.width - width) / 2, y: bounds.height - 36 - height,
+                                  width: width, height: height)
+        filterText.string = text
+        filterText.frame = CGRect(x: 14, y: (height - 18) / 2, width: width - 28, height: 18)
+        filterPill.isHidden = false
+    }
+
+    private func appendToQuery(_ text: String) {
+        query += text
+        queryChanged()
+    }
+
+    private func deleteFromQuery() {
+        guard filterActive else { return }
+        query.removeLast()
+        queryChanged()
+    }
+
+    // MARK: Close button and removing a card
+
+    /// Puts the × on the card under the pointer (hidden while dragging or closing). Call inside a transaction.
+    private func placeCloseButton() {
+        var target: String?
+        if !dragging, !isClosing, let point = hoverPoint, let hovered = self.key(at: point) {
+            let r = rect(for: hovered)
+            if r.width >= 44, r.height >= 36 { target = hovered }
+        }
+        closeKey = target
+        guard let target else {
+            closeButton.opacity = 0
+            return
+        }
+        let r = rect(for: target)
+        let inset = 5 + Self.closeSize / 2
+        closeButton.position = toLayer(CGPoint(x: r.minX + inset, y: r.minY + inset))
+        closeButton.opacity = 1
+    }
+
+    /// The card whose × button is under `point` (panel top-left coordinates).
+    private func closeHit(_ point: CGPoint) -> String? {
+        guard let target = closeKey, closeButton.opacity > 0 else { return nil }
+        let r = rect(for: target)
+        let inset = 5 + Self.closeSize / 2
+        let centre = CGPoint(x: r.minX + inset, y: r.minY + inset)
+        return hypot(point.x - centre.x, point.y - centre.y) <= Self.closeSize / 2 + 3 ? target : nil
+    }
+
+    private func refreshCloseButton() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        placeCloseButton()
+        CATransaction.commit()
+    }
+
+    /// The selected window's card leaves (⌘W).
+    private func closeSelected() {
+        guard keys.indices.contains(selectedIndex) else { return }
+        onCloseCard?(keys[selectedIndex])
+    }
+
+    /// Takes a card out of the row: it fades and shrinks away, the others close the gap.
+    func removeCard(_ key: String) {
+        guard let index = keys.firstIndex(of: key) else { return }
+        stopEdgePan()
+        animator.cancel()
+        snapWork?.cancel()
+        if let card = cards.removeValue(forKey: key) {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(Motion.reduceMotion ? 0.12 : 0.22)
+            CATransaction.setAnimationTimingFunction(Motion.easeInCurve)
+            CATransaction.setCompletionBlock { card.removeFromSuperlayer() }
+            card.opacity = 0
+            if !Motion.reduceMotion { card.transform = CATransform3DMakeScale(0.8, 0.8, 1) }
+            CATransaction.commit()
+        }
+        cardSizes[key] = nil
+        itemsByKey[key] = nil
+        baseSlots[key] = nil
+        baseFrames[key] = nil
+        keys.remove(at: index)
+        if pressedKey == key { pressedKey = nil }
+
+        // The selection stays on the same window, or moves to the one that took the place of a closed one.
+        if index < selectedIndex {
+            selectedIndex -= 1
+        } else if index == selectedIndex {
+            let candidate = min(index, max(keys.count - 1, 0))
+            let flags = matchFlags()
+            if flags.indices.contains(candidate), !flags[candidate] {
+                selectedIndex = OverviewLayout.nextMatch(from: candidate, step: 1, flags: flags)
+                    ?? OverviewLayout.nextMatch(from: candidate, step: -1, flags: flags) ?? candidate
+            } else {
+                selectedIndex = candidate
+            }
+        }
+        layoutChanged = true
+        repack()
+        rowOrigin = OverviewLayout.rowOrigin(stripWidth: stripWidth, viewportSize: viewportSize, scale: scale,
+                                             panelSize: bounds.size)
+        pan = revealSelected()
+        cursor = selectedMidX()
+        emptyNote.isHidden = !keys.isEmpty
+        outline.isHidden = keys.isEmpty
+        updateFilterLabel()
+        layoutAll(animated: true)
     }
 
     /// The topmost card under a point (panel top-left coordinates); the selected one wins an overlap.
@@ -773,6 +1035,9 @@ private final class OverviewView: NSView {
     func playExit(_ exit: OverviewController.Exit) -> TimeInterval {
         isClosing = true
         animator.cancel()
+        stopEdgePan()
+        closeButton.opacity = 0
+        filterPill.isHidden = true
         snapWork?.cancel()
         if case .fade = exit { return 0 }
         guard !Motion.reduceMotion, glideDuration > 0.01 else { return 0 }
@@ -883,8 +1148,14 @@ private final class OverviewView: NSView {
     }
 
     private func chooseSelected() {
-        guard keys.indices.contains(selectedIndex) else { return }
+        guard keys.indices.contains(selectedIndex), matches(keys[selectedIndex]) else { return }
         onSelect?(keys[selectedIndex])
+    }
+
+    /// ← / →: the next card that passes the filter (every card when there is none).
+    private func stepSelection(_ step: Int) {
+        guard let next = OverviewLayout.nextMatch(from: selectedIndex, step: step, flags: matchFlags()) else { return }
+        selectCard(next)
     }
 
     // MARK: Mouse
@@ -894,14 +1165,39 @@ private final class OverviewView: NSView {
         animator.cancel()
         snapWork?.cancel()
         downPoint = mousePoint(event)
-        pressedKey = key(at: downPoint)
+        hoverPoint = downPoint
         dragging = false
+        if let target = closeHit(downPoint) {
+            // On the × button: nothing is selected or dragged, and the window closes on release.
+            pressedClose = target
+            pressedKey = nil
+            return
+        }
+        pressedClose = nil
+        pressedKey = key(at: downPoint)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard !isClosing else { return }
+        hoverPoint = mousePoint(event)
+        refreshCloseButton()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        mouseMoved(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoverPoint = nil
+        refreshCloseButton()
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard !isClosing, let pressed = pressedKey, let card = cards[pressed],
               let index = keys.firstIndex(of: pressed) else { return }
         let point = mousePoint(event)
+        lastDragPoint = point
+        hoverPoint = point
 
         if !dragging {
             guard hypot(point.x - downPoint.x, point.y - downPoint.y) > 6 else { return }
@@ -930,6 +1226,7 @@ private final class OverviewView: NSView {
                 card.opacity = 0
                 CATransaction.commit()
             }
+            stopEdgePan()
             onDragOutside?(pressed, NSEvent.mouseLocation)
             return
         }
@@ -944,35 +1241,89 @@ private final class OverviewView: NSView {
         card.position = toLayer(CGPoint(x: point.x + grabOffset.width, y: point.y + grabOffset.height))
         CATransaction.commit()
 
-        // The others make room: the card takes the place after as many of them as are left of the pointer.
+        reorderDragged(pressed, at: point, animated: true)
+        updateEdgePan(at: point)
+    }
+
+    /// The others make room: the dragged card takes the place after as many of them as are left of `point`.
+    private func reorderDragged(_ pressed: String, at point: CGPoint, animated: Bool) {
+        guard let index = keys.firstIndex(of: pressed) else { return }
         let others = keys.filter { $0 != pressed }
         let mids = others.map { (placed[$0]?.frame.midX ?? 0) * scale }
         let target = OverviewLayout.insertionIndex(x: point.x - rowOrigin.x + pan, cardMidXs: mids)
-        if target != index {
-            keys = OverviewLayout.moved(keys, key: pressed, to: target)
-            selectedIndex = target
-            layoutChanged = true
-            repack()
-            layoutAll(animated: true, excluding: pressed)
+        guard target != index else { return }
+        keys = OverviewLayout.moved(keys, key: pressed, to: target)
+        selectedIndex = target
+        layoutChanged = true
+        repack()
+        layoutAll(animated: animated, excluding: pressed)
+    }
+
+    // MARK: Edge auto-pan
+
+    /// Starts or stops panning the row according to how deep into an edge zone the pointer is.
+    private func updateEdgePan(at point: CGPoint) {
+        let canPan = OverviewLayout.maxPan(stripWidth: stripWidth, scale: scale, panelWidth: bounds.width) > 0
+        edgeVelocity = canPan ? OverviewLayout.autoPanVelocity(x: point.x, panelWidth: bounds.width) : 0
+        if edgeVelocity == 0 {
+            stopEdgePan()
+        } else if edgeTicker == nil {
+            edgeLast = CACurrentMediaTime()
+            let ticker = DisplayTicker(screen: animator.screen, maxFrameRate: 120) { [weak self] in
+                self?.edgePanTick()
+            }
+            edgeTicker = ticker
+            ticker.start()
         }
     }
 
-    override func mouseUp(with event: NSEvent) {
-        defer {
-            pressedKey = nil
-            dragging = false
+    private func stopEdgePan() {
+        edgeTicker?.stop()
+        edgeTicker = nil
+        edgeVelocity = 0
+    }
+
+    private func edgePanTick() {
+        let now = CACurrentMediaTime()
+        let dt = min(max(now - edgeLast, 0), 0.05)
+        edgeLast = now
+        guard dragging, !draggedOutside, !isClosing, let pressed = pressedKey, edgeVelocity != 0 else {
+            stopEdgePan()
+            return
         }
+        let next = OverviewLayout.clampPan(pan + edgeVelocity * CGFloat(dt), stripWidth: stripWidth, scale: scale,
+                                           panelWidth: bounds.width)
+        guard abs(next - pan) > 0.001 else { return }
+        pan = next
+        let before = keys
+        reorderDragged(pressed, at: lastDragPoint, animated: false)
+        if keys == before { layoutAll(animated: false, excluding: pressed) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        stopEdgePan()
+        if let target = pressedClose {
+            pressedClose = nil
+            hoverPoint = mousePoint(event)
+            if !isClosing, closeHit(hoverPoint ?? .zero) == target { onCloseCard?(target) }
+            return
+        }
+        let wasDragging = dragging
+        let pressed = pressedKey
+        pressedKey = nil
+        dragging = false
         guard !isClosing else { return }
-        if dragging, draggedOutside, let pressed = pressedKey {
+        hoverPoint = mousePoint(event)
+        if wasDragging, draggedOutside, let pressed {
             draggedOutside = false
             onDropOutside?(pressed, NSEvent.mouseLocation)
             return
         }
-        if dragging {
+        if wasDragging {
             cursor = selectedMidX()
             layoutAll(animated: true)
             onReorder?(keys)
-        } else if let pressed = pressedKey {
+        } else if let pressed {
             onSelect?(pressed)
         } else {
             onDismiss?()
@@ -999,17 +1350,51 @@ private final class OverviewView: NSView {
 
     // MARK: Keyboard
 
+    /// ⌘W closes the selected window. Handled here as well as in `keyDown` so no menu item can take it first.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard !isClosing, event.type == .keyDown,
+              event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+              event.charactersIgnoringModifiers?.lowercased() == "w" else { return false }
+        closeSelected()
+        return true
+    }
+
+    /// Characters that can go into the filter (digits stay selection keys).
+    private static let filterPunctuation = Set(" .-_+&'".unicodeScalars)
+
     override func keyDown(with event: NSEvent) {
         guard !isClosing else { return }
         let command = event.modifierFlags.contains(.command)
+        let typing = event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+        if command, event.charactersIgnoringModifiers?.lowercased() == "w" {
+            closeSelected()
+            return
+        }
         switch event.keyCode {
-        case 123: command ? moveSelected(by: -1) : selectCard(selectedIndex - 1)   // left
-        case 124: command ? moveSelected(by: 1) : selectCard(selectedIndex + 1)    // right
-        case 36, 76, 49: chooseSelected()                                      // return, enter, space
-        case 53: onDismiss?()                                                  // escape
+        case 123: command ? moveSelected(by: -1) : stepSelection(-1)           // left
+        case 124: command ? moveSelected(by: 1) : stepSelection(1)             // right
+        case 36, 76: chooseSelected()                                          // return, enter
+        case 49:                                                               // space
+            if filterActive && typing { appendToQuery(" ") } else { chooseSelected() }
+        case 51: deleteFromQuery()                                             // backspace
+        case 53:                                                               // escape
+            if filterActive {
+                query = ""
+                queryChanged()
+            } else {
+                onDismiss?()
+            }
         default:
-            if let number = Self.digitKeys[event.keyCode], keys.indices.contains(number - 1) {
-                onSelect?(keys[number - 1])
+            if let number = Self.digitKeys[event.keyCode] {
+                // The n-th card, or the n-th matching card while a filter is typed.
+                let target = filterActive
+                    ? OverviewLayout.nthMatch(number, flags: matchFlags())
+                    : (keys.indices.contains(number - 1) ? number - 1 : nil)
+                if let target { onSelect?(keys[target]) }
+            } else if typing, let text = event.characters, text.unicodeScalars.count == 1,
+                      let scalar = text.unicodeScalars.first,
+                      CharacterSet.letters.contains(scalar) || Self.filterPunctuation.contains(scalar) {
+                appendToQuery(text)
             }
         }
     }

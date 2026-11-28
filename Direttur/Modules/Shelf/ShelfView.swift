@@ -467,6 +467,10 @@ struct ShelfItemView: View {
         // Selecting doesn't wait to see whether a double-click follows.
         .simultaneousGesture(TapGesture().onEnded { controller.click(item) })
         .onDrag { controller.dragProvider(for: item) }
+        // Part of a selection of several: a drag takes them all (an AppKit session, started by the controller).
+        .simultaneousGesture(DragGesture(minimumDistance: 0)
+            .onChanged { _ in controller.multiDragPress(item) }
+            .onEnded { _ in controller.multiDragRelease() })
         .contextMenu {
             let urls = controller.convertibleURLs(around: item)
             let targets = ConvertTarget.targets(for: urls)

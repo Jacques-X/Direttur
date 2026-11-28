@@ -77,4 +77,18 @@ final class ShelfSelectionTests: XCTestCase {
         let loose = try XCTUnwrap(store.addFile(try make("c.png"), after: nil))
         XCTAssertEqual(store.items.first?.id, loose.id, "Without a source it goes first")
     }
+
+    func testDraggingAnItemOfASelectionCarriesTheWholeSelectionInTrayOrder() {
+        let set: Set<UUID> = [ids[3], ids[1], ids[4]]
+        XCTAssertEqual(ShelfSelection.dragSet(grabbed: ids[3], selection: set, order: ids), [ids[1], ids[3], ids[4]])
+    }
+
+    func testDraggingAnUnselectedItemCarriesOnlyThatItem() {
+        XCTAssertEqual(ShelfSelection.dragSet(grabbed: ids[0], selection: [ids[1], ids[2]], order: ids), [ids[0]])
+    }
+
+    func testASelectionOfOneDragsJustThatItem() {
+        XCTAssertEqual(ShelfSelection.dragSet(grabbed: ids[2], selection: [ids[2]], order: ids), [ids[2]])
+        XCTAssertEqual(ShelfSelection.dragSet(grabbed: ids[2], selection: [], order: ids), [ids[2]])
+    }
 }

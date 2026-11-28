@@ -84,6 +84,63 @@ enum OverviewLayout {
         return clampPan(target, stripWidth: stripWidth, scale: scale, panelWidth: panelWidth)
     }
 
+    // MARK: Filtering
+
+    /// Lower-cased and without accents, so "cafe" finds "Café" and "SAFARI" finds "Safari".
+    static func fold(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
+    /// Whether a window passes the typed filter: the query is a substring of its title or its app's name
+    /// (case- and diacritic-insensitive). An empty query matches everything.
+    static func matches(query: String, title: String, appName: String) -> Bool {
+        let needle = fold(query)
+        guard !needle.isEmpty else { return true }
+        return fold(title).contains(needle) || fold(appName).contains(needle)
+    }
+
+    /// The nearest matching index from `index` (exclusive) going `step` places (+1 or -1) at a time,
+    /// without wrapping; nil when there is none.
+    static func nextMatch(from index: Int, step: Int, flags: [Bool]) -> Int? {
+        guard step != 0 else { return nil }
+        var i = index + step
+        while flags.indices.contains(i) {
+            if flags[i] { return i }
+            i += step
+        }
+        return nil
+    }
+
+    /// The index of the n-th matching card (`number` counts from 1); nil when there are fewer.
+    static func nthMatch(_ number: Int, flags: [Bool]) -> Int? {
+        guard number >= 1 else { return nil }
+        var seen = 0
+        for (index, flag) in flags.enumerated() where flag {
+            seen += 1
+            if seen == number { return index }
+        }
+        return nil
+    }
+
+    // MARK: Auto-pan while dragging
+
+    /// How close to a panel edge (points) a dragged card starts panning the row.
+    static let edgeZone: CGFloat = 60
+    /// The panning speed (panel points per second) at the very edge.
+    static let edgeMaxSpeed: CGFloat = 900
+
+    /// The pan speed for a pointer at `x` (panel space): 0 outside the edge zones, otherwise growing
+    /// with how far into the zone it is, up to `maxSpeed`. Negative near the left edge (the row moves
+    /// right, so the pan decreases), positive near the right edge.
+    static func autoPanVelocity(x: CGFloat, panelWidth: CGFloat, zone: CGFloat = OverviewLayout.edgeZone,
+                                maxSpeed: CGFloat = OverviewLayout.edgeMaxSpeed) -> CGFloat {
+        guard zone > 0 else { return 0 }
+        if x < zone { return -min((zone - x) / zone, 1) * maxSpeed }
+        let rightStart = panelWidth - zone
+        if x > rightStart { return min((x - rightStart) / zone, 1) * maxSpeed }
+        return 0
+    }
+
     // MARK: Order
 
     /// The index a dragged card takes: how many of the other cards have their middle left of `x`.

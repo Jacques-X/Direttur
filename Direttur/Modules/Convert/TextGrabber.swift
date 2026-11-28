@@ -93,11 +93,36 @@ enum TextGrabber {
 
     @MainActor private static var isGrabbing = false
 
+    /// How a screen grab ended, for callers that want the text itself (the Shortcuts action).
+    enum GrabOutcome: Equatable {
+        case found(Found)
+        /// The crosshair was dismissed without a selection.
+        case cancelled
+        /// Something was selected but it holds no text or code.
+        case noText
+        /// Nothing was read and Screen Recording is not allowed, so the capture was only the desktop.
+        case noPermission
+        /// The capture could not start or the picture could not be read.
+        case failed
+        /// A grab is already under way.
+        case busy
+    }
+
     /// Shows the system's crosshair (as with ⇧⌘4; Space picks a window, Esc cancels) and copies the text
     /// or code in what you select.
     @MainActor
     static func grabFromScreen() {
-        guard !isGrabbing else { return }
+        grabFromScreen(delivering: true) { _ in }
+    }
+
+    /// The same grab, reporting how it ended. With `delivering` the text is also copied and a message is shown, as
+    /// for the menu-bar action; without it nothing is copied or shown and the caller decides what to do.
+    @MainActor
+    static func grabFromScreen(delivering: Bool, completion: @escaping @MainActor (GrabOutcome) -> Void) {
+        guard !isGrabbing else {
+            completion(.busy)
+            return
+        }
         // Without Screen Recording the capture only shows the desktop background. Asking is a no-op
         // once it has been answered.
         if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
@@ -112,30 +137,43 @@ enum TextGrabber {
         process.terminationHandler = { _ in
             Task { @MainActor in
                 isGrabbing = false
-                finishGrab(file, options: options)
+                finishGrab(file, options: options, delivering: delivering, completion: completion)
             }
         }
         do {
             try process.run()
         } catch {
             isGrabbing = false
-            Toast.shared.show("The screen selection couldn't start", symbol: "exclamationmark.triangle.fill")
+            if delivering { Toast.shared.show("The screen selection couldn't start", symbol: "exclamationmark.triangle.fill") }
+            completion(.failed)
         }
     }
 
     @MainActor
-    private static func finishGrab(_ file: URL, options: Options) {
+    private static func finishGrab(_ file: URL, options: Options, delivering: Bool,
+                                   completion: @escaping @MainActor (GrabOutcome) -> Void) {
         // No file: the selection was cancelled.
-        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            completion(.cancelled)
+            return
+        }
         defer { try? FileManager.default.removeItem(at: file) }
         guard let image = try? FileConverter.loadImage(file) else {
-            Toast.shared.show("The selection couldn't be read", symbol: "exclamationmark.triangle.fill")
+            if delivering { Toast.shared.show("The selection couldn't be read", symbol: "exclamationmark.triangle.fill") }
+            completion(.failed)
             return
         }
         let permitted = CGPreflightScreenCaptureAccess()
         Task.detached(priority: .userInitiated) {
             let found = try? read(image, options: options)
-            await MainActor.run { deliver(found, missingPermission: !permitted) }
+            await MainActor.run {
+                if delivering { deliver(found, missingPermission: !permitted) }
+                if let found {
+                    completion(.found(found))
+                } else {
+                    completion(permitted ? .noText : .noPermission)
+                }
+            }
         }
     }
 

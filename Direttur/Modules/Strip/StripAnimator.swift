@@ -141,7 +141,7 @@ final class StripAnimator {
 
 /// Calls back once per display refresh of `screen` (the main screen when nil), at up to `maxFrameRate`
 /// frames a second. Uses the display link on macOS 14 and later, and a 60 Hz-or-slower timer before that.
-private final class DisplayTicker: NSObject {
+final class DisplayTicker: NSObject {
 
     private let tick: () -> Void
     private let screen: NSScreen?

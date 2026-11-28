@@ -191,4 +191,72 @@ final class OverviewLayoutTests: XCTestCase {
             }
         }
     }
+
+    // MARK: Filtering
+
+    func testFilterIgnoresCaseAndAccents() {
+        XCTAssertTrue(OverviewLayout.matches(query: "cafe", title: "Café menu", appName: "Safari"))
+        XCTAssertTrue(OverviewLayout.matches(query: "SAFA", title: "Inbox", appName: "Safari"))
+        XCTAssertFalse(OverviewLayout.matches(query: "xyz", title: "Inbox", appName: "Safari"))
+    }
+
+    func testEmptyQueryMatchesEverything() {
+        XCTAssertTrue(OverviewLayout.matches(query: "", title: "", appName: ""))
+    }
+
+    func testFilterSearchesTitleOrAppName() {
+        XCTAssertTrue(OverviewLayout.matches(query: "inb", title: "Inbox", appName: "Mail"))
+        XCTAssertTrue(OverviewLayout.matches(query: "mai", title: "Inbox", appName: "Mail"))
+        XCTAssertTrue(OverviewLayout.matches(query: "x m", title: "Inbox Mail", appName: ""))
+    }
+
+    func testNextMatchSkipsNonMatchesWithoutWrapping() {
+        let flags = [true, false, false, true, false]
+        XCTAssertEqual(OverviewLayout.nextMatch(from: 0, step: 1, flags: flags), 3)
+        XCTAssertEqual(OverviewLayout.nextMatch(from: 3, step: -1, flags: flags), 0)
+        XCTAssertNil(OverviewLayout.nextMatch(from: 3, step: 1, flags: flags))
+        XCTAssertNil(OverviewLayout.nextMatch(from: 0, step: -1, flags: flags))
+        XCTAssertEqual(OverviewLayout.nextMatch(from: 1, step: 1, flags: [true, true, true]), 2)
+    }
+
+    func testNthMatchCountsOnlyMatches() {
+        let flags = [false, true, false, true, true]
+        XCTAssertEqual(OverviewLayout.nthMatch(1, flags: flags), 1)
+        XCTAssertEqual(OverviewLayout.nthMatch(2, flags: flags), 3)
+        XCTAssertEqual(OverviewLayout.nthMatch(3, flags: flags), 4)
+        XCTAssertNil(OverviewLayout.nthMatch(4, flags: flags))
+        XCTAssertNil(OverviewLayout.nthMatch(0, flags: flags))
+    }
+
+    // MARK: Auto-pan
+
+    func testAutoPanIsZeroAwayFromTheEdges() {
+        XCTAssertEqual(OverviewLayout.autoPanVelocity(x: 800, panelWidth: 1600), 0)
+        XCTAssertEqual(OverviewLayout.autoPanVelocity(x: 60, panelWidth: 1600), 0)
+        XCTAssertEqual(OverviewLayout.autoPanVelocity(x: 1540, panelWidth: 1600), 0)
+    }
+
+    func testAutoPanGrowsWithDepthAndPointsTowardTheEdge() {
+        let half = OverviewLayout.autoPanVelocity(x: 30, panelWidth: 1600)
+        XCTAssertEqual(half, -450, accuracy: 0.001)
+        XCTAssertEqual(OverviewLayout.autoPanVelocity(x: 0, panelWidth: 1600), -900, accuracy: 0.001)
+        XCTAssertEqual(OverviewLayout.autoPanVelocity(x: 1570, panelWidth: 1600), 450, accuracy: 0.001)
+    }
+
+    func testAutoPanSpeedIsCappedBeyondTheEdge() {
+        XCTAssertEqual(OverviewLayout.autoPanVelocity(x: -200, panelWidth: 1600), -900, accuracy: 0.001)
+        XCTAssertEqual(OverviewLayout.autoPanVelocity(x: 1900, panelWidth: 1600), 900, accuracy: 0.001)
+    }
+
+    // MARK: Closing a window
+
+    func testRelaidAfterRemovingAWindowClosesTheGap() {
+        let slots: [String: CGRect] = ["a": CGRect(x: 10, y: 10, width: 300, height: 500),
+                                       "b": CGRect(x: 320, y: 10, width: 300, height: 500),
+                                       "c": CGRect(x: 630, y: 10, width: 300, height: 500)]
+        let row = OverviewLayout.relaid(slots: slots, frames: slots, order: ["a", "c"], gap: 10, edgeInset: 10,
+                                        viewportWidth: 2000)
+        XCTAssertNil(row.placed["b"])
+        XCTAssertEqual(row.placed["c"]!.slot.minX - row.placed["a"]!.slot.maxX, 10, accuracy: 0.001)
+    }
 }

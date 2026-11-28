@@ -109,7 +109,7 @@ struct StripSettingsView: View {
                     refreshConflicts()
                 }
             ))
-            Hint("Zooms out to show each display's strip as it is, with live previews. Swipe or use the arrow keys to move along it, ⌘-arrows or dragging to reorder, 1–9 to jump to a window, and click or Return to go there. Swipe down or press Esc to close. Previews need Screen Recording permission.")
+            Hint("Zooms out to show each display's strip as it is, with live previews. Swipe or use the arrow keys to move along it, ⌘-arrows or dragging to reorder, 1–9 to jump to a window, and click or Return to go there. Type to filter by window title or app name (Esc clears the filter first). ⌘W or the × on a card closes that window. Drag a card to the edge to pan a long row. Swipe down or press Esc to close. Previews need Screen Recording permission.")
             if prefs.config.strip.overviewGesture {
                 if !verticalConflicts.isEmpty {
                     ForEach(verticalConflicts, id: \.self) { Callout(text: $0) }

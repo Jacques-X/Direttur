@@ -17,6 +17,14 @@ protocol ManagedWindow: AnyObject {
     func raise()
     /// Brings the window above other windows without making its app active.
     func raiseKeepingFocus()
+    /// Asks the window to close the way its close button would (apps that ask to save still ask).
+    /// Returns whether the request was delivered; the window may still stay open.
+    @discardableResult func requestClose() -> Bool
+}
+
+extension ManagedWindow {
+    /// Windows that cannot be closed from here (test fakes) ignore the request.
+    @discardableResult func requestClose() -> Bool { false }
 }
 
 final class AXManagedWindow: ManagedWindow {
@@ -114,6 +122,14 @@ final class AXManagedWindow: ManagedWindow {
 
     func raiseKeepingFocus() {
         _ = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+    }
+
+    /// Presses the window's close button through Accessibility.
+    @discardableResult func requestClose() -> Bool {
+        guard let value = element.attribute(kAXCloseButtonAttribute),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return false }
+        let button = value as! AXUIElement
+        return AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
     }
 
     func raise() {

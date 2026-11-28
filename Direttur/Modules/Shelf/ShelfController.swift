@@ -38,6 +38,12 @@ final class ShelfController {
     private var closeTimer: Timer?
     private var buttonWatcher: Timer?
     private var dragOutID: UUID?
+    /// Dragging several selected items: the item pressed (while the button is down), where, the monitor
+    /// that watches for the drag to start, and the source of the running session.
+    private var multiDragPressID: UUID?
+    private var multiDragStart: CGPoint = .zero
+    private var multiDragMonitor: Any?
+    private var multiDragSource: ShelfMultiDragSource?
     private var openedBy: Trigger?
     private var activeScreen: NSScreen?
     private var layoutGeneration = 0
@@ -804,6 +810,117 @@ final class ShelfController {
                 self.store.remove(id)
             }
         }
+    }
+
+    // MARK: - Dragging several items out
+
+    /// The button went down on `item` (ShelfItemView's gesture, which also fires while it moves). When the item is
+    /// part of a selection of two or more, a local monitor waits for the drag to pass 3 points and then starts an
+    /// AppKit dragging session carrying every selected item, swallowing the drag so SwiftUI's single-item
+    /// `onDrag` does not start. Clicks, double-clicks and the context menu are untouched: until the drag starts
+    /// the monitor lets every event through.
+    func multiDragPress(_ item: ShelfItem) {
+        guard multiDragPressID != item.id else { return }
+        cancelMultiDragPress()
+        guard model.selection.count > 1, model.selection.contains(item.id) else { return }
+        multiDragPressID = item.id
+        multiDragStart = NSEvent.mouseLocation
+        multiDragMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            guard let self else { return event }
+            return self.multiDragEvent(event)
+        }
+    }
+
+    /// The button came up (or the press turned out not to be a drag).
+    func multiDragRelease() {
+        cancelMultiDragPress()
+    }
+
+    private func cancelMultiDragPress() {
+        if let monitor = multiDragMonitor { NSEvent.removeMonitor(monitor) }
+        multiDragMonitor = nil
+        multiDragPressID = nil
+    }
+
+    private func multiDragEvent(_ event: NSEvent) -> NSEvent? {
+        guard event.type == .leftMouseDragged, let grabbed = multiDragPressID else {
+            if event.type == .leftMouseUp { cancelMultiDragPress() }
+            return event
+        }
+        let point = NSEvent.mouseLocation
+        guard hypot(point.x - multiDragStart.x, point.y - multiDragStart.y) >= 3 else { return event }
+        cancelMultiDragPress()
+        // nil swallows this event; when the session cannot start, SwiftUI's own drag carries on.
+        return beginMultiDrag(grabbed: grabbed, event: event) ? nil : event
+    }
+
+    /// What one item puts on the drag pasteboard and the picture it drags with. Files, folders and images go
+    /// as file URLs (an image with no original is its saved PNG), links as URLs, text as a string.
+    /// nil for an item that cannot be dragged (a file that has gone).
+    private func dragContents(for item: ShelfItem) -> (writer: NSPasteboardWriting, image: NSImage)? {
+        func symbol(_ name: String) -> NSImage {
+            NSImage(systemSymbolName: name, accessibilityDescription: nil) ?? NSImage(size: NSSize(width: 48, height: 48))
+        }
+        let resolved = store.resolve(item.id)
+        switch item.kind {
+        case .file, .folder, .image:
+            guard let url = resolved.url, !resolved.isMissing else { return nil }
+            let image = ShelfThumbnails.shared.cachedImage(for: item, resolved: url, side: 56)
+                ?? NSWorkspace.shared.icon(forFile: url.path)
+            return (url as NSURL, image)
+        case .url:
+            guard let string = item.urlString, let url = URL(string: string) else { return nil }
+            return (url as NSURL, symbol("link"))
+        case .text:
+            guard let text = item.text, !text.isEmpty else { return nil }
+            return (text as NSString, symbol("text.alignleft"))
+        }
+    }
+
+    private func beginMultiDrag(grabbed: UUID, event: NSEvent) -> Bool {
+        guard let view = event.window?.contentView ?? panel?.contentView else { return false }
+        let order = store.items.map(\.id)
+        let ids = ShelfSelection.dragSet(grabbed: grabbed, selection: model.selection, order: order)
+        let byID = Dictionary(store.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+
+        let side: CGFloat = 48
+        let origin = view.convert(event.locationInWindow, from: nil)
+        let down: CGFloat = view.isFlipped ? 1 : -1
+        var dragged: [NSDraggingItem] = []
+        var draggedIDs: [UUID] = []
+        for id in ids {
+            guard let item = byID[id], let contents = dragContents(for: item) else { continue }
+            // A small stack: each picture sits a little right of and below the one before (at most five steps).
+            let step = CGFloat(min(dragged.count, 4)) * 7
+            let frame = CGRect(x: origin.x - side / 2 + step, y: origin.y - side / 2 + step * down,
+                               width: side, height: side)
+            let draggingItem = NSDraggingItem(pasteboardWriter: contents.writer)
+            draggingItem.setDraggingFrame(frame, contents: contents.image)
+            dragged.append(draggingItem)
+            draggedIDs.append(id)
+        }
+        // One item (or none) can be dragged: the single-item path does that.
+        guard dragged.count > 1 else { return false }
+
+        let source = ShelfMultiDragSource()
+        let finalIDs = draggedIDs
+        source.onEnd = { [weak self] operation, point in
+            self?.multiDragEnded(ids: finalIDs, operation: operation, at: point)
+        }
+        multiDragSource = source
+        let session = view.beginDraggingSession(with: dragged, event: event, source: source)
+        session.animatesToStartingPositionsOnCancelOrFail = true
+        return true
+    }
+
+    /// The session is over. With "Take an item off the shelf after I drag it out" on, every dragged item
+    /// leaves the shelf when something took them and they were dropped outside the tray.
+    private func multiDragEnded(ids: [UUID], operation: NSDragOperation, at point: NSPoint) {
+        multiDragSource = nil
+        guard config.removeAfterDragOut, !operation.isEmpty else { return }
+        if let tray = currentTrayFrame, ShelfLayout.isInsideTray(point, tray: tray, margin: 0) { return }
+        for id in ids { store.remove(id) }
+        model.selection.subtract(ids)
     }
 
     // MARK: - Selection

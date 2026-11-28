@@ -36,7 +36,9 @@ enum LinkRouter {
         run(command)
     }
 
-    private static func run(_ command: LinkCommand) {
+    /// Runs a parsed command with no questions asked. Links ask first through `handle`; the Shortcuts actions
+    /// (`Direttur/App/Intents`) call this directly, because running a shortcut is the user's own request.
+    static func run(_ command: LinkCommand) {
         switch command {
         case .action(let action):
             ActionRunner.runOnMain(action)

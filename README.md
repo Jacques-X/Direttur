@@ -441,7 +441,20 @@ pointer. A row that is too wide for the screen shrinks (down to a limit) and the
 - Move a window to another display: drag its card off its row onto the other display. A copy follows the pointer,
   the target display lights up, and dropping puts the window on that display's strip at the dropped position.
   A display with no windows shows an empty note you can drop onto. Dropping back on the same display just reorders.
-- Close: swipe down, press Esc, or click the background; the windows fly back to where they were.
+- Close a window: press ⌘W to close the selected window, or hover a card and click the small × at its top-left.
+  The card shrinks away and the row closes the gap; the strip follows as the window disappears. The × presses
+  the window's own close button through Accessibility, so apps that ask to save keep asking: if the window is
+  still open after about half a second, its card comes back.
+- Type to filter: typing letters narrows the row to windows whose title or app name contains what you typed
+  (ignoring case and accents). A "Filter: …" label shows at the top centre; Backspace deletes. Other cards dim,
+  ← / → and 1–9 skip them (1–9 count the matching cards), the selection jumps to the first match and Return
+  picks it. Esc clears the filter first and closes the overview only when there is none. Digits are never
+  filter text.
+- Long rows: while you drag a card within 60 points of the left or right edge of a row that pans, the row
+  scrolls on its own (faster the closer to the edge, up to about 900 points a second) and the drop position
+  follows. Dragging out of the screen onto another display works as before.
+- Leave the overview: swipe down, press Esc (with no filter typed), or click the background; the windows fly
+  back to where they were.
 - macOS also uses a three-finger swipe up for Mission Control and apps cannot cancel it. Turn it off in
   System Settings → Trackpad → More Gestures (or switch Direttur to four fingers).
 - Previews need the Screen Recording permission (relaunch Direttur after allowing). Without it, app icons
@@ -508,6 +521,11 @@ wherever they are saved). Both can be switched off under **Shelf → Clipboard a
 it (text). Right-click an item for Quick Look, Show in Finder, Copy, Share (AirDrop included) and Remove.
 The header has the tabs on the left and, on the right, Clear (Files and Clipboard) or Restart (Terminal),
 Settings and Close. The tray is always wide enough to keep everything clear of the notch.
+To take several items at once, select them (click, ⌘-click, Shift-click or a box) and drag any one of the
+selected items: every selected file, folder, image, link and text goes along, shown as a small stack under the
+pointer. Dragging an item that is not selected carries just that item, and a selection of one is an ordinary
+drag. With *Take an item off the shelf after I drag it out* on, every dragged item leaves the shelf when
+something took them and they were dropped outside the tray.
 
 **What is stored.** Files and folders are never copied: the shelf keeps a reference, follows the original
 if you move or rename it, and greys the item out if it has gone. Links and text are kept on the shelf (text
@@ -606,6 +624,31 @@ with file paths or text.
 Links that change settings (`module/…`, `pause`, `resume`, `toggle-pause`) also ask first, and links that send
 input (copy, paste, middle-click, back, forward, tab switching) ask too, unless **Let links change settings
 without asking** is on (`links_may_change_settings` in `config.json`).
+
+### Shortcuts app
+
+Direttur's actions are also **App Intents**: they appear in the Shortcuts app (under *Direttur*), in
+Spotlight and in Siri suggestions, and can be chained with other actions. Running a shortcut is your own
+request, so these never show the confirmations links do, and they work whether or not
+**General › Links › Respond to direttur:// links** is on. Like links, they are logged (category `intents`) by
+route only, never with file paths or text. None of them brings Direttur to the front.
+
+| Action | Does | Returns |
+|---|---|---|
+| Run Window Action | Any window action (Left Half, Maximize, Move to Next Display…) on the front window | |
+| Run Strip Action | Any strip action except *Swipe* (Window Overview, Focus Left, Pin…) | |
+| Run System Action | Mission Control, Back, Next Space, Copy, Paste… (the keys-pressing ones act on the app in front) | |
+| Pause Direttur | Pause, Resume or Toggle | |
+| Switch Module On or Off | Input, Keyboard, Windows, Strip, Shelf, Mouse or Convert: On, Off or Toggle | |
+| Grab Text from Screen | Shows the crosshair and hands back the text (or QR code contents). Nothing is copied unless you add *Copy to Clipboard* | Text |
+| Add Files to Shelf, Add Text or Link to Shelf | Puts the input on the shelf | |
+| Convert Files | Converts files to a format (PNG, PDF, MP4…) | The new files |
+| Merge into PDF | Joins PDFs and images, in order | The merged PDF |
+
+Spotlight and Siri know four phrases without any setup: *Grab text with Direttur*, *Pause or resume Direttur*,
+*Show the window overview in Direttur* and *Snap window to the left half with Direttur*. An action fails with a
+message when its module is switched off. The intents live in `Direttur/App/Intents/` and need no extra
+entitlement or Info.plist key (the app is a menu-bar app, `LSUIElement`, which App Intents allow).
 
 ### Menu bar and settings window
 
@@ -1430,6 +1473,55 @@ Nothing here could be built or tested where it was written; run the tests first.
   the monitor seeing the pointer anywhere. Doing it properly means forwarding clicks from the panel (or an event
   tap), which changes click behaviour, so it was left for a decision. The monitor is only installed while the
   hover trigger is on.
+
+### Addendum: overview close/filter, shelf multi-drag, App Intents — 28 November 2026 (not yet built or run)
+
+Written without Xcode: nothing here has been compiled or run, so treat it as unverified until a build and the
+checks below are done.
+
+**Overview: close, filter, edge auto-pan.**
+- *Close.* `OverviewController.onCloseWindow` / `isWindowOpen`. The × is one shared `CALayer` that follows the
+  card under the pointer (`NSTrackingArea` on `OverviewView`, `.mouseMoved`, `.activeAlways`, `.inVisibleRect`).
+  `StripController.overviewCloseWindow` presses the window's close button through `ManagedWindow.requestClose()`
+  (`kAXCloseButtonAttribute`, then `kAXPressAction`; the protocol has a no-op default so the test fakes are
+  unchanged). The card leaves the view at once (`removeCard`, the row repacks with `OverviewLayout.relaid`); no
+  `onReorder` is sent. `watcher(_:windowGone:)` used to close the whole overview, so the key goes in
+  `overviewClosingKeys` first and that one disappearance is let through. After 0.6 s a window still open gets its
+  card back (`reload`). When the last card of the last display goes the overview fades out.
+- *Filter.* Pure in `OverviewLayout` (`fold`, `matches`, `nextMatch`, `nthMatch`). Letters and a few punctuation
+  marks go into the query; digits stay selection keys; space is filter text only once a query exists. Dimmed cards
+  are still clickable and draggable; ←/→, 1–9 and Return use the matching ones. The selection jumps to the first
+  match on every change of the query.
+- *Edge auto-pan.* `OverviewLayout.autoPanVelocity` (60 pt zone, 900 pt/s) drives a `DisplayTicker` (made
+  internal in `StripAnimator.swift` for this) while a card is dragged; each tick pans, re-evaluates the insertion
+  index and lays out without animation. A pointer outside the panel is the ghost's case and stops the ticker.
+- Not done: the scale is not recomputed after closing windows, so a row that now fits stays at the old size.
+
+**Shelf: dragging several items.** `onDrag` stays for single items. `ShelfItemView` has a
+`DragGesture(minimumDistance: 0)` that tells `ShelfController.multiDragPress` the pressed item; when it belongs to
+a selection of two or more, a *local* event monitor (installed only while the button is down) lets events
+through until the pointer has moved 3 pt, then starts `beginDraggingSession` on the panel's content view with one
+`NSDraggingItem` per selected item and returns nil, so SwiftUI never starts its own drag. The session's source is
+`ShelfMultiDragSource` (`ShelfMultiDrag.swift`); the overlay-`NSView` idea was dropped because a view that takes
+mouse events would also take the clicks, double-clicks and context menu. If the gesture fires late (only after
+the first drag event) the drag silently stays a single-item one. Removal after drag-out is decided when the
+session ends (something accepted the drop, and it ended outside the tray). This supersedes the "not in this
+phase" notes in the 4 November plan.
+
+**App Intents** (`Direttur/App/Intents/`). `DiretturIntents.swift` (actions, pause, modules, Grab Text, shelf,
+convert, merge), `IntentActionEnums.swift` (the `AppEnum` mirrors of `WindowAction`, `StripAction` without
+`swipe`, `MouseButtonAction` without `none`, `ConvertTarget`; written out as literals because the metadata
+extractor cannot read computed tables, and `IntentEnumTests` keeps them in step) and `DiretturShortcuts.swift`.
+`TextGrabber.grabFromScreen(delivering:completion:)` reports a `GrabOutcome`; the old call is unchanged.
+`LinkRouter.run` became internal so module, pause and shelf intents share its code. Shortcuts runs are always
+allowed (no alerts, links setting ignored). Not done: one shelf intent for files and text together (split in two
+to avoid an optional array parameter), and "Add to shelf" for several URLs.
+
+**To try on a build.** Overview: hover a card, click ×, ⌘W, close a document with unsaved changes (card returns),
+type "saf", Backspace, Esc twice, drag a card to the edge of a long row, drag across displays. Shelf: select three
+items and drag them to Finder and to a text field; ⌘-click, Shift-click, double-click, box select and the context
+menu; drag an unselected item while others are selected; the remove-after-drag setting. Shortcuts: open the
+Shortcuts app, find Direttur, run Grab Text, Convert Files and Merge into PDF; try the Spotlight phrases.
 
 ---
 

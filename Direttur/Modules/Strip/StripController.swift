@@ -97,6 +97,8 @@ final class StripController: WindowWatcherDelegate {
     private let thumbnails = OverviewThumbnails()
     /// Refreshes the overview's previews while it is open.
     private var overviewRefreshTimer: Timer?
+    /// Windows the overview just asked to close: their disappearing must not close the overview.
+    private var overviewClosingKeys: Set<String> = []
 
     private var restorePlan: RestorePlan?
     /// The last layout of each display setup (see `StripSetups`), and the setup connected now.
@@ -198,7 +200,12 @@ final class StripController: WindowWatcherDelegate {
         overview.onSelect = { [weak self] key in self?.overviewSelected(key) }
         overview.onReorder = { [weak self] id, keys in self?.overviewReordered(id, keys) }
         overview.onMove = { [weak self] key, target, index in self?.overviewMoved(key, to: target, at: index) ?? false }
-        overview.onClose = { [weak self] in self?.stopOverviewRefresh() }
+        overview.onClose = { [weak self] in
+            self?.stopOverviewRefresh()
+            self?.overviewClosingKeys.removeAll()
+        }
+        overview.onCloseWindow = { [weak self] key in self?.overviewCloseWindow(key) }
+        overview.isWindowOpen = { [weak self] key in self?.tracked[key] != nil }
 
         updateSwipe()
     }
@@ -280,6 +287,8 @@ final class StripController: WindowWatcherDelegate {
         overview.onSelect = nil
         overview.onReorder = nil
         overview.onClose = nil
+        overview.onCloseWindow = nil
+        overview.isWindowOpen = nil
         overview.close(animated: false)
         stopOverviewRefresh()
         for (center, token) in observers { center.removeObserver(token) }
@@ -1224,7 +1233,8 @@ final class StripController: WindowWatcherDelegate {
     }
 
     func watcher(_ watcher: WindowSource, windowGone key: String) {
-        overview.close()
+        // A window closed from the overview has already left its row; any other one closes the overview.
+        if overviewClosingKeys.remove(key) == nil { overview.close() }
         floating.remove(key)
         forgetPin(key)
         ejected[key] = nil
@@ -1428,6 +1438,7 @@ final class StripController: WindowWatcherDelegate {
                 items.append(OverviewController.Item(
                     key: item.key,
                     title: window.title.isEmpty ? item.title : window.title,
+                    appName: NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? "",
                     icon: NSRunningApplication(processIdentifier: window.pid)?.icon,
                     stripFrame: relative(unscrolled[index]),
                     slotFrame: relative(slots[index]),
@@ -1481,6 +1492,18 @@ final class StripController: WindowWatcherDelegate {
         raiseWindow(key)
         keepPinnedOnTop()
         persistSoon()
+    }
+
+    /// The user closed a window from the overview (× button or ⌘W): press its close button. The strip
+    /// reacts to the window going away through `windowGone`, as for any other close.
+    private func overviewCloseWindow(_ key: String) {
+        guard let window = tracked[key]?.window else { return }
+        overviewClosingKeys.insert(key)
+        window.requestClose()
+        // A window that stays open (it asked to save) must not leave the key behind.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.overviewClosingKeys.remove(key)
+        }
     }
 
     /// The user dragged windows into a new order in the overview.

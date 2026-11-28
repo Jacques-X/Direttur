@@ -15,6 +15,12 @@ final class ShelfThumbnails {
         return cache
     }()
 
+    /// The thumbnail if it has been made already (the tray shows them at `side` 56), without making it.
+    func cachedImage(for item: ShelfItem, resolved: URL?, side: CGFloat) -> NSImage? {
+        guard let url = resolved else { return nil }
+        return cache.object(forKey: "\(item.id.uuidString)|\(url.path)|\(Int(side))" as NSString)
+    }
+
     func image(for item: ShelfItem, resolved: URL?, side: CGFloat) async -> NSImage? {
         guard let url = resolved else { return nil }
         let key = "\(item.id.uuidString)|\(url.path)|\(Int(side))" as NSString
