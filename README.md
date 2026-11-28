@@ -343,7 +343,7 @@ action (thirds, Almost Maximize, Larger / Smaller, Undo…) is still there to bi
 - **Cycling.** Pressing a half again steps it through ½ → ⅔ → ⅓. Moving the window in between starts
   again at ½. Optionally, a press after ⅓ moves the window on to the next display in that direction.
 - **Glide.** Snaps, Maximize, Center, Undo and windows dropped on a snap zone glide into place over 150 ms
-  (resize first, then move), unless *Animate window moves* is off or Reduce Motion is on in System Settings.
+  (size and position together; in apps too slow to resize on every frame, resize first, then move), unless *Animate window moves* is off or Reduce Motion is on in System Settings.
   Pressing another shortcut while a window is still gliding carries on at its current speed instead of
   starting from rest. While dragging a window to a screen edge, a rounded preview glides from zone to zone.
 - **Messages.** A brief on-screen message says when something didn't happen: no window to move, or an app
@@ -1332,6 +1332,34 @@ shelf, toast and convert ring and defers constraint requests made mid-pass, whic
   another display (sizes are scaled to the target display); previews refreshing; Reduce Motion.
 - **Not done.** No auto-pan while dragging a card near the panel edge.
 
+### Addendum: animation pass — 28 November 2026 (not yet built or run)
+
+Written without Xcode: nothing here has been compiled or tested.
+
+1. **Overview flights match the strip.** Select and dismiss flights are critically damped and last the strip's
+   glide time (`OverviewController.Display.glideDuration`, set from `StripController.animationDuration`), with the
+   same ω as `SpringCurve`; `Motion.layerSpring` gained a `duration` parameter. The entrance keeps its spring.
+2. **Frame rate and display per animator.** `StripAnimator(maxFrameRate:)` and `screen`; `DisplayTicker` follows
+   that screen. The overview's animator runs at up to 120 fps on its own display (layer-only drawing); window-moving
+   animators stay at 60 (every frame is an Accessibility call) but follow their display (`StripController.render`,
+   `WindowGlide.move`).
+3. **Reduce Motion means fades only.** `Motion.transition(_:)` and `Motion.scale(_:)`; used in `ConvertRing`,
+   `Toast` and `ShelfView` (item and tab transitions are now computed properties). The shelf's shape still springs
+   out of the notch under Reduce Motion (its size and offset change together, so a crossfade was not straightforward).
+4. **Toasts don't overlap.** A new message changes the label inside the same capsule (crossfade, capsule resizes).
+5. **Window glides animate size** together with position; the first per-frame `setFrame` is timed, and above 8 ms
+   the glide falls back to resize-once-then-move, remembering the app (by pid) for the session.
+6. **Consistency.** The hovered convert slice uses `Brand.accent`; the pre-glass toast fallback is a capsule.
+7. **Overview exit timing.** The panel fade starts when the cards land (the returned flight time), not at 0.34 s.
+
+Files: `Motion.swift`, `StripAnimator.swift`, `StripController.swift`, `OverviewController.swift`,
+`WindowGlide.swift`, `ConvertRing.swift`, `Toast.swift`, `ShelfView.swift`, this file.
+
+Check on a build: a selected overview card lands on its window with no wobble, on 60 and 120 Hz displays; strip
+glides and snaps on a second display; snapping a window to a different size (smooth in Finder or TextEdit, falls
+back in a heavy app, never sticks out of the display); two toasts in quick succession; Reduce Motion in the
+convert ring, toast and shelf; the toast fallback shape on macOS before 26.
+
 ---
 
 # Audit (12 Nov 2026)
@@ -1351,7 +1379,7 @@ changing settings and logging content (Step 7), hold actions firing on release a
 by polling rate (Step 6), window shortcuts passing key-up (Step 5). In 2.3: locks per event and key
 parsing per keystroke (Step 5), drag-pasteboard queries and endless permission polling (Step 8), a new
 event source per scroll frame (now one shared source). In 2.4: the Xcode version in `project.yml` (16.0)
-and the stale docs (merged into this file).
+and the stale docs (merged into this file). The glide's display link using the main screen (animation pass, 28 Nov).
 
 **Still open.**
 - Key sequences still erase earlier keys with Backspace (`ComplexModificationEngine`).
@@ -1359,7 +1387,6 @@ and the stale docs (merged into this file).
 - Per-app remaps and a front-app change between key-down and key-up: not rechecked.
 - Gestures and keyboard actions can still pick different displays: the overview uses the pointer's display
   only when opened by a gesture, otherwise the focused window's (`activeDisplayID`).
-- The glide's display link still uses the main screen (`DisplayTicker`).
 - Parking with stacked or three-display layouts: not rechecked.
 - The shelf hover trigger is still a global mouse-moved monitor.
 - Quit on Close and the strip still create two Accessibility observers per app.

@@ -3,7 +3,8 @@ import SwiftUI
 
 /// A brief message in the lower middle of the display under the pointer, like the volume display:
 /// "Paused", "Window pinned", "This window can't be resized". It ignores clicks, never takes focus,
-/// springs in, and shrinks away after a moment; a new message replaces the current one in place.
+/// springs in, and shrinks away after a moment; a new message replaces the current one's text in place,
+/// in the same capsule.
 /// Safe to call from any thread: the work always happens on the main actor.
 final class Toast: @unchecked Sendable {
 
@@ -43,7 +44,8 @@ final class Toast: @unchecked Sendable {
         hideWork?.cancel()
         orderOutWork?.cancel()
         panel.orderFrontRegardless()
-        withAnimation(Motion.open) {
+        // A message that replaces another changes the text inside the same capsule, which resizes to fit.
+        withAnimation(model.message == nil ? Motion.open : Motion.resize) {
             model.message = ToastModel.Message(text: text, symbol: symbol)
         }
 
@@ -108,7 +110,7 @@ private struct ToastSurface: ViewModifier {
             content
                 .background(
                     VisualEffectView(material: .hudWindow, blending: .behindWindow, state: .active)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .clipShape(Capsule())
                 )
                 .shadow(color: .black.opacity(0.22), radius: 14, y: 5)
         }
@@ -121,23 +123,27 @@ struct ToastView: View {
     var body: some View {
         ZStack {
             if let message = model.message {
-                HStack(spacing: 8) {
-                    if let symbol = message.symbol {
-                        Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+                // The capsule stays while messages replace each other; only the label crossfades.
+                // Its own transitions play when the first message arrives and the last one leaves.
+                ZStack {
+                    HStack(spacing: 8) {
+                        if let symbol = message.symbol {
+                            Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+                        }
+                        Text(message.text)
+                            .font(.system(size: 14, weight: .medium))
+                            .lineLimit(1)
                     }
-                    Text(message.text)
-                        .font(.system(size: 14, weight: .medium))
-                        .lineLimit(1)
+                    .id(message.id)
+                    .transition(.opacity)
                 }
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
                 .modifier(ToastSurface())
-                // A new message replaces the old one in place instead of stretching it.
-                .id(message.id)
                 .transition(.asymmetric(
-                    insertion: .scale(scale: 0.86).combined(with: .opacity),
-                    removal: .scale(scale: 0.94).combined(with: .opacity)
+                    insertion: Motion.transition(.scale(scale: 0.86).combined(with: .opacity)),
+                    removal: Motion.transition(.scale(scale: 0.94).combined(with: .opacity))
                 ))
             }
         }

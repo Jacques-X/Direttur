@@ -38,6 +38,9 @@ final class OverviewController {
         let slotGap: CGFloat
         /// Whether selecting a window centres it (`StripConfig.centerFocused`).
         let centerFocused: Bool
+        /// How long the strip's own glide takes (`StripController.animationDuration`). The cards fly for
+        /// the same time, so a selected card arrives together with its real window.
+        let glideDuration: TimeInterval
     }
 
     /// How the overview leaves.
@@ -93,7 +96,8 @@ final class OverviewController {
             // The panel's top-left corner in global AX space.
             let axOrigin = ScreenHelper.quartzToAX(rect: screen.frame).origin
             let view = OverviewView(frame: CGRect(origin: .zero, size: screen.frame.size),
-                                    display: display, axOrigin: axOrigin, scale: screen.backingScaleFactor)
+                                    display: display, axOrigin: axOrigin, scale: screen.backingScaleFactor,
+                                    screen: screen)
             for (key, image) in thumbnails { view.setThumbnail(image, for: key) }
             view.onSelect = { [weak self] key in
                 // The strip starts moving underneath while the card flies to where the window will be.
@@ -435,7 +439,10 @@ private final class OverviewView: NSView {
     private let outline = CALayer()
     private let emptyNote = CATextLayer()
     private let dropHighlight = CALayer()
-    private let animator = StripAnimator()
+    /// Layer-only drawing costs no Accessibility calls, so it can follow a 120 Hz display.
+    private let animator = StripAnimator(maxFrameRate: 120)
+    /// How long the exit flights take: the strip's glide time.
+    private let glideDuration: TimeInterval
     private let scaleFactor: CGFloat
 
     private var pressedKey: String?
@@ -451,7 +458,8 @@ private final class OverviewView: NSView {
     /// All mouse input is handled here, not by the blur or the card container.
     override func hitTest(_ point: NSPoint) -> NSView? { self }
 
-    init(frame: CGRect, display: OverviewController.Display, axOrigin: CGPoint, scale backing: CGFloat) {
+    init(frame: CGRect, display: OverviewController.Display, axOrigin: CGPoint, scale backing: CGFloat,
+         screen: NSScreen) {
         viewportSize = display.viewport.size
         viewportOrigin = CGPoint(x: display.viewport.minX - axOrigin.x, y: display.viewport.minY - axOrigin.y)
         self.axOrigin = axOrigin
@@ -460,7 +468,9 @@ private final class OverviewView: NSView {
         centerFocused = display.centerFocused
         visibleOffset = display.stripOffset
         scaleFactor = backing
+        glideDuration = display.glideDuration
         super.init(frame: frame)
+        animator.screen = screen
         wantsLayer = true
 
         blur.frame = bounds
@@ -686,6 +696,14 @@ private final class OverviewView: NSView {
         Motion.layerSpring(keyPath: keyPath, from: from, to: to)
     }
 
+    /// A critically damped flight that takes `duration`, the same curve as `SpringCurve(duration:)`, so a
+    /// card and the real window it flies to move in step.
+    private func flightSpring(_ keyPath: String, from: Any, to: Any, duration: TimeInterval) -> CASpringAnimation {
+        let omega = SpringCurve.settle / duration
+        return Motion.layerSpring(keyPath: keyPath, from: from, to: to,
+                                  response: 2 * Double.pi / omega, damping: 1, duration: duration)
+    }
+
     /// A fade-in that waits a moment (used for the parts that should not be seen while a card is still scaling).
     private func delayedFadeIn(_ layer: CALayer, delay: TimeInterval) {
         let fade = CABasicAnimation(keyPath: "opacity")
@@ -732,8 +750,8 @@ private final class OverviewView: NSView {
         layer.add(animation, forKey: "fadeOut")
     }
 
-    /// Springs a card, from where it is now, to cover `rect` (panel space) at full size.
-    private func fly(_ card: CardLayer, to rect: CGRect) {
+    /// Flies a card, from where it is now, to cover `rect` (panel space) at full size in `duration`.
+    private func fly(_ card: CardLayer, to rect: CGRect, duration: TimeInterval) {
         let target = toLayer(CGPoint(x: rect.midX, y: rect.midY))
         let targetScale = rect.width / max(1, card.bounds.width)
         let fromPosition = card.presentation()?.position ?? card.position
@@ -744,20 +762,22 @@ private final class OverviewView: NSView {
         card.position = target
         card.transform = CATransform3DMakeScale(targetScale, targetScale, 1)
         CATransaction.commit()
-        card.add(spring("position", from: NSValue(point: fromPosition), to: NSValue(point: target)), forKey: "exitPosition")
-        card.add(spring("transform.scale", from: fromScale, to: Double(targetScale)), forKey: "exitScale")
+        card.add(flightSpring("position", from: NSValue(point: fromPosition), to: NSValue(point: target),
+                        duration: duration), forKey: "exitPosition")
+        card.add(flightSpring("transform.scale", from: fromScale, to: Double(targetScale), duration: duration),
+                 forKey: "exitScale")
     }
 
-    /// Starts the exit and returns how long the cards take (0 when there is nothing to wait for, as with
-    /// Reduce Motion or a plain fade: the controller then fades the whole panel).
+    /// Starts the exit and returns how long the cards take, the strip's glide time (0 when there is
+    /// nothing to wait for, as with Reduce Motion or a plain fade: the controller then fades the whole panel).
     func playExit(_ exit: OverviewController.Exit) -> TimeInterval {
         isClosing = true
         animator.cancel()
         snapWork?.cancel()
         if case .fade = exit { return 0 }
-        guard !Motion.reduceMotion else { return 0 }
+        guard !Motion.reduceMotion, glideDuration > 0.01 else { return 0 }
 
-        let flight: TimeInterval = 0.34
+        let flight = glideDuration
         NSAnimationContext.runAnimationGroup { context in
             context.duration = flight
             context.timingFunction = Motion.easeInCurve
@@ -773,12 +793,12 @@ private final class OverviewView: NSView {
             card.overlays.forEach { fade($0, to: 0, duration: flight * 0.5) }
             if case .select = exit {
                 if key == chosen, let target = revealedRect(for: key) {
-                    fly(card, to: target)
+                    fly(card, to: target, duration: flight)
                 } else {
                     fade(card, to: 0, duration: flight * 0.6)
                 }
             } else if let live = liveRect(for: key) {
-                fly(card, to: live)
+                fly(card, to: live, duration: flight)
             } else {
                 fade(card, to: 0, duration: flight * 0.6)
             }

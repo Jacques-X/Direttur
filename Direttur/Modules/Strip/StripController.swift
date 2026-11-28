@@ -538,6 +538,7 @@ final class StripController: WindowWatcherDelegate {
         let to = strip.offset
         let animator = animators[displayID] ?? StripAnimator()
         animators[displayID] = animator
+        animator.screen = environment.screen(for: displayID)
 
         if animated && animationDuration > 0 {
             // Every window glides from where it is now to its new place. Animating only the scroll
@@ -1436,7 +1437,8 @@ final class StripController: WindowWatcherDelegate {
             displays.append(OverviewController.Display(
                 id: id, screen: screen, items: items, selected: selected ?? 0,
                 viewport: g.viewport, stripOffset: visibleOffset, edgeInset: g.edgeInset,
-                slotGap: g.slotGap, centerFocused: config.centerFocused))
+                slotGap: g.slotGap, centerFocused: config.centerFocused,
+                glideDuration: animationDuration))
         }
         guard displays.contains(where: { !$0.items.isEmpty }) else { return }
 

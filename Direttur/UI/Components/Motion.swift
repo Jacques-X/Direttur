@@ -17,6 +17,16 @@ enum Motion {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
+    /// `transition` under normal motion, a plain fade under Reduce Motion (no scaling or sliding).
+    static func transition(_ transition: AnyTransition) -> AnyTransition {
+        reduceMotion ? .opacity : transition
+    }
+
+    /// `scale` under normal motion, 1 (no scaling) under Reduce Motion.
+    static func scale(_ scale: CGFloat) -> CGFloat {
+        reduceMotion ? 1 : scale
+    }
+
     // MARK: SwiftUI
 
     static var open: Animation {
@@ -62,16 +72,18 @@ enum Motion {
     static let easeInCurve = CAMediaTimingFunction(controlPoints: 0.5, 0, 0.75, 0)
 
     /// A layer spring with the same feel as `open`: `response` is roughly the time to the target,
-    /// `damping` 1 means no bounce.
+    /// `damping` 1 means no bounce. `duration` overrides how long the animation runs (default: until the
+    /// spring has settled).
     static func layerSpring(keyPath: String, from: Any?, to: Any?,
-                            response: Double = 0.42, damping: Double = 0.8) -> CASpringAnimation {
+                            response: Double = 0.42, damping: Double = 0.8,
+                            duration: TimeInterval? = nil) -> CASpringAnimation {
         let animation = CASpringAnimation(keyPath: keyPath)
         animation.fromValue = from
         animation.toValue = to
         animation.mass = 1
         animation.stiffness = CGFloat(pow(2 * Double.pi / response, 2))
         animation.damping = CGFloat(4 * Double.pi * damping / response)
-        animation.duration = animation.settlingDuration
+        animation.duration = duration ?? animation.settlingDuration
         return animation
     }
 }

@@ -109,14 +109,15 @@ struct ConvertRingView: View {
                 let hovered = model.hovered == index
                 ZStack {
                     RingSlice(index: index, count: items.count)
-                        .fill(hovered ? Color.orange : Color.white.opacity(glass ? 0.32 : 0.82))
+                        .fill(hovered ? Brand.accent : Color.white.opacity(glass ? 0.32 : 0.82))
                     label(item, hovered: hovered)
                         .position(labelPoint(index: index, count: items.count))
                 }
                 // The slice under the pointer leans outward.
-                .scaleEffect(hovered ? 1.035 : 1)
-                // Switching between formats and actions sweeps the new slices out from the middle.
-                .transition(.scale(scale: 0.7).combined(with: .opacity))
+                .scaleEffect(Motion.scale(hovered ? 1.035 : 1))
+                // Switching between formats and actions sweeps the new slices out from the middle (a fade under
+                // Reduce Motion).
+                .transition(Motion.transition(.scale(scale: 0.7).combined(with: .opacity)))
             }
 
             Circle()
@@ -135,8 +136,8 @@ struct ConvertRingView: View {
             .foregroundStyle(Color.black.opacity(0.75))
         }
         .frame(width: size, height: size)
-        .scaleEffect(model.presented ? 1 : 0.55)
-        .rotationEffect(.degrees(model.presented ? 0 : -30))
+        .scaleEffect(Motion.scale(model.presented ? 1 : 0.55))
+        .rotationEffect(.degrees(Motion.reduceMotion ? 0 : (model.presented ? 0 : -30)))
         .opacity(model.presented ? 1 : 0)
         .environment(\.colorScheme, .light)
         .animation(Motion.quick, value: model.hovered)

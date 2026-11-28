@@ -38,11 +38,17 @@ struct SpringCurve {
 /// Drives one glide at a time in step with the display: window moves, the strip and the overview's row.
 /// Main thread only.
 ///
+/// `maxFrameRate` is 60 for animators that move real windows (every frame is an Accessibility call, and
+/// asking heavy apps for more makes them stutter) and can be higher for layer-only drawing. `screen` is the
+/// display whose refresh the glide follows; nil means the main screen. Set it before `animate`.
+///
 /// Starting a new glide while one is running keeps the running one's speed (when both say how far they
 /// go), so pressing a shortcut again or letting go of a swipe flows on instead of stopping and starting.
 final class StripAnimator {
 
     private(set) var isRunning = false
+    var screen: NSScreen?
+    private let maxFrameRate: Float
     private var curve = SpringCurve(duration: 0.3)
     private var startTime: CFTimeInterval = 0
     private var distance: Double = 0
@@ -50,6 +56,10 @@ final class StripAnimator {
     private var completionHandler: (() -> Void)?
     private var ticker: DisplayTicker?
     private var generation = 0
+
+    init(maxFrameRate: Float = 60) {
+        self.maxFrameRate = maxFrameRate
+    }
 
     /// Calls `frame` with the progress (0 to 1, a little below 0 at first when reversing) on every
     /// display frame, then `frame(1)` and `completion`.
@@ -85,7 +95,7 @@ final class StripAnimator {
             return
         }
 
-        let ticker = DisplayTicker { [weak self] in self?.step() }
+        let ticker = DisplayTicker(screen: screen, maxFrameRate: maxFrameRate) { [weak self] in self?.step() }
         self.ticker = ticker
         ticker.start()
     }
@@ -129,29 +139,35 @@ final class StripAnimator {
     }
 }
 
-/// Calls back once per display refresh, at up to 60 frames a second: window moves go through
-/// Accessibility, and asking apps for more than that makes heavy apps stutter. Uses the display link on
-/// macOS 14 and later, and a timer before that.
+/// Calls back once per display refresh of `screen` (the main screen when nil), at up to `maxFrameRate`
+/// frames a second. Uses the display link on macOS 14 and later, and a 60 Hz-or-slower timer before that.
 private final class DisplayTicker: NSObject {
 
     private let tick: () -> Void
+    private let screen: NSScreen?
+    private let maxFrameRate: Float
     private var link: AnyObject?
     private var timer: Timer?
 
-    init(tick: @escaping () -> Void) {
+    init(screen: NSScreen?, maxFrameRate: Float, tick: @escaping () -> Void) {
+        self.screen = screen
+        self.maxFrameRate = maxFrameRate
         self.tick = tick
         super.init()
     }
 
     func start() {
-        if #available(macOS 14.0, *), let screen = NSScreen.main ?? NSScreen.screens.first {
+        if #available(macOS 14.0, *), let screen = screen ?? NSScreen.main ?? NSScreen.screens.first {
             let link = screen.displayLink(target: self, selector: #selector(step(_:)))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: maxFrameRate,
+                                                            preferred: maxFrameRate)
             link.add(to: .main, forMode: .common)
             self.link = link
             return
         }
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in self?.tick() }
+        let timer = Timer(timeInterval: 1.0 / Double(min(maxFrameRate, 60)), repeats: true) { [weak self] _ in
+            self?.tick()
+        }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }

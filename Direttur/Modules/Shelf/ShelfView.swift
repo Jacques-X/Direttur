@@ -126,10 +126,14 @@ struct ShelfView: View {
         .frame(width: model.trayWidth, height: model.trayHeight, alignment: .top)
     }
 
-    private static let tabTransition = AnyTransition.asymmetric(
-        insertion: .opacity.combined(with: .scale(scale: 0.97, anchor: .top)).animation(Motion.fadeIn),
-        removal: .opacity.animation(Motion.fadeOut)
-    )
+    /// Computed, not stored, so it follows Reduce Motion (a plain fade, no scaling).
+    private static var tabTransition: AnyTransition {
+        AnyTransition.asymmetric(
+            insertion: Motion.transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                .animation(Motion.fadeIn),
+            removal: .opacity.animation(Motion.fadeOut)
+        )
+    }
 
     private var terminalArea: some View {
         VStack(spacing: 6) {
@@ -273,10 +277,13 @@ struct ShelfView: View {
     }
 
     /// How an item arrives on or leaves the shelf (or the clipboard list).
-    private static let itemTransition = AnyTransition.asymmetric(
-        insertion: .scale(scale: 0.6).combined(with: .opacity),
-        removal: .scale(scale: 0.8).combined(with: .opacity)
-    )
+    /// Computed, not stored, so it follows Reduce Motion (a plain fade, no scaling).
+    private static var itemTransition: AnyTransition {
+        AnyTransition.asymmetric(
+            insertion: Motion.transition(.scale(scale: 0.6).combined(with: .opacity)),
+            removal: Motion.transition(.scale(scale: 0.8).combined(with: .opacity))
+        )
+    }
 
     private var clipboardArea: some View {
         ZStack {
@@ -398,7 +405,7 @@ struct ShelfView: View {
                               style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
         )
         // Something dragged over the tray: the drop area lights up and leans in a little.
-        .scaleEffect(model.dropTargeted ? 1.015 : 1)
+        .scaleEffect(Motion.scale(model.dropTargeted ? 1.015 : 1))
         .animation(Motion.quick, value: model.dropTargeted)
     }
 }
