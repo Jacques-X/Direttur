@@ -1627,7 +1627,13 @@ Speed (from a read-only audit of the code):
 - Quit on Close debounces its Space-change rescan (0.4 s) and skips windows it already watches.
 - Swipe the Strip (mouse) no longer copies its sample array on every drag event.
 
-Tests: `ConfigFileSignatureTests`, `WindowMoverPassTests`. The watcher changes depend on live Accessibility
+Also fixed: `StripControllerTests.swift` did not compile (display-move and activation tests sat inside
+`WindowRescueTests`), so CI had failed since 28 Nov without running any test; and a settings file from a newer
+Direttur, or an invalid one, could be overwritten on the next save (`load` marked it as checked before decoding,
+and `decode` accepted any version). Still failing on CI, not looked into: `testNeighboursGlideIntoTheGapWhenAWindowCloses`
+and `testNewWindowGlidesFromWhereItsAppOpenedIt` count glide frames, which a headless runner may not tick.
+
+Tests: `ConfigFileSignatureTests`, `WindowMoverPassTests` (both pass on CI). The watcher changes depend on live Accessibility
 and have no unit test. To check: open and close WhatsApp's window, reopen it from the Dock, and watch the strip
 (`log show --info --last 5m --predicate 'subsystem == "com.jacquesx.Direttur"'`).
 

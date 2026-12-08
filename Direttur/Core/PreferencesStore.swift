@@ -44,8 +44,10 @@ final class PreferencesStore: ObservableObject {
         }
         do {
             let data = try Data(contentsOf: configURL)
-            lastKnownData = data
             let candidate = try Self.decode(data)
+            // Only a file that decoded counts as checked: `save` re-checks anything else before
+            // overwriting it (an invalid file, or one from a newer Direttur).
+            lastKnownData = data
             config = candidate
             errorMessage = nil
             return true
@@ -88,6 +90,10 @@ final class PreferencesStore: ObservableObject {
         if config.version < 7 {
             config.addDisplayMoveShortcuts()
             config.version = 7
+        }
+        let supported = DiretturConfig().version
+        if config.version > supported {
+            throw ConfigurationError(message: "This settings file is from a newer version of Direttur (version \(config.version); this one reads up to \(supported)).")
         }
         try config.validate()
         return config
