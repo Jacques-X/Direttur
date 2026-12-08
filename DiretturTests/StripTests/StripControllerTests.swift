@@ -800,6 +800,11 @@ final class WindowRescueTests: XCTestCase {
         let huge = WindowRescue.rescueFrame(for: CGSize(width: 5000, height: 5000), index: 0, in: display)
         XCTAssertTrue(display.contains(huge))
     }
+}
+
+/// Display moves and app activation (these use the StripControllerTests fakes; private members are
+/// visible to an extension in the same file).
+extension StripControllerTests {
 
     // MARK: - Moving between displays
 
