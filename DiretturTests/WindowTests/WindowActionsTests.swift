@@ -212,3 +212,23 @@ final class WindowActionsTests: XCTestCase {
         }
     }
 }
+
+/// Glide frames use one position + size pass; the final frame keeps the two-pass `setFrame`.
+final class WindowMoverPassTests: XCTestCase {
+    func testSetFrameOnceMakesOnePassAndSetFrameTwo() {
+        var calls: [String] = []
+        let mover = WindowMover { _, attribute, _ in
+            calls.append(attribute as String)
+            return .success
+        }
+        let element = AXUIElementCreateSystemWide()
+        let frame = CGRect(x: 10, y: 20, width: 300, height: 200)
+
+        XCTAssertTrue(mover.setFrameOnce(frame, on: element))
+        XCTAssertEqual(calls, [kAXPositionAttribute, kAXSizeAttribute])
+
+        calls.removeAll()
+        XCTAssertTrue(mover.setFrame(frame, on: element))
+        XCTAssertEqual(calls, [kAXPositionAttribute, kAXSizeAttribute, kAXPositionAttribute, kAXSizeAttribute])
+    }
+}

@@ -271,3 +271,28 @@ final class ConfigMigrationTests: XCTestCase {
         XCTAssertTrue(hasDisplayMove(reloaded, .moveToNextDisplay, key: "right"))
     }
 }
+
+/// The config watcher ignores directory writes unless config.json itself changed (strip-state.json
+/// lives in the same directory and is rewritten often).
+final class ConfigFileSignatureTests: XCTestCase {
+    func testSignatureChangesOnlyWhenTheFileChanges() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("direttur-signature-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = directory.appendingPathComponent("config.json")
+
+        XCTAssertNil(PreferencesStore.fileSignature(config))
+        try Data("{}".utf8).write(to: config)
+        let first = PreferencesStore.fileSignature(config)
+        XCTAssertNotNil(first)
+
+        // Another file in the same directory leaves the signature alone.
+        try Data("x".utf8).write(to: directory.appendingPathComponent("strip-state.json"), options: .atomic)
+        XCTAssertEqual(PreferencesStore.fileSignature(config), first)
+
+        // Replacing config.json (as editors and atomic saves do) gives a new signature.
+        try Data("{ }".utf8).write(to: config, options: .atomic)
+        XCTAssertNotEqual(PreferencesStore.fileSignature(config), first)
+    }
+}

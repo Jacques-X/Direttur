@@ -72,6 +72,19 @@ final class WindowMover: ObservableObject {
         return succeeded
     }
 
+    /// Sets position then size once. For animation frames: the two-pass `setFrame` doubles the
+    /// Accessibility calls, and the final frame of a glide is set with `setFrame` anyway.
+    @discardableResult
+    func setFrameOnce(_ frame: CGRect, on window: AXUIElement) -> Bool {
+        var pos = frame.origin
+        var size = frame.size
+        guard let posVal = AXValueCreate(.cgPoint, &pos),
+              let sizeVal = AXValueCreate(.cgSize, &size) else { return false }
+        let positionResult = setAttribute(window, kAXPositionAttribute as CFString, posVal)
+        let sizeResult = setAttribute(window, kAXSizeAttribute as CFString, sizeVal)
+        return positionResult == .success && sizeResult == .success
+    }
+
     /// Moves a window without resizing it (one Accessibility call, cheap enough for animation frames).
     @discardableResult
     func setPosition(_ origin: CGPoint, on window: AXUIElement) -> Bool {

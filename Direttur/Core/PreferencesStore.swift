@@ -22,6 +22,8 @@ final class PreferencesStore: ObservableObject {
     /// The file contents Direttur last read or wrote, so its own saves don't look like outside edits.
     private var lastKnownData: Data?
     private var directorySource: DispatchSourceFileSystemObject?
+    /// Last seen inode/size/mtime of config.json, so writes to other files in the directory are ignored.
+    private var lastConfigSignature: [Int]?
     private var fileSource: DispatchSourceFileSystemObject?
     private var reloadWork: DispatchWorkItem?
     var configFilePath: String { configURL.path }
@@ -189,10 +191,11 @@ final class PreferencesStore: ObservableObject {
         guard directorySource == nil else { return }
         let directory = configURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        lastConfigSignature = Self.fileSignature(configURL)
         // The directory catches editors that save by replacing the file; the file itself
         // catches editors that write in place.
         directorySource = Self.watch(directory, events: .write) { [weak self] in
-            Task { @MainActor in self?.configFileTouched() }
+            Task { @MainActor in self?.directoryTouched() }
         }
         rearmFileSource()
     }
@@ -202,6 +205,24 @@ final class PreferencesStore: ObservableObject {
         fileSource = Self.watch(configURL, events: [.write, .extend, .delete, .rename]) { [weak self] in
             Task { @MainActor in self?.configFileTouched() }
         }
+    }
+
+    /// The directory also holds `strip-state.json` and `strip-running`, which the strip rewrites
+    /// after focus changes and scrolls. Only react when config.json itself is a different file or
+    /// has a different size or modification date.
+    private func directoryTouched() {
+        let signature = Self.fileSignature(configURL)
+        guard signature != lastConfigSignature else { return }
+        lastConfigSignature = signature
+        configFileTouched()
+    }
+
+    /// Inode, size and modification time of a file, or nil when it does not exist.
+    nonisolated static func fileSignature(_ url: URL) -> [Int]? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        return [Int(info.st_ino), Int(info.st_size),
+                Int(info.st_mtimespec.tv_sec), Int(info.st_mtimespec.tv_nsec)]
     }
 
     private func configFileTouched() {

@@ -69,7 +69,8 @@ final class WindowGlide {
             if !positionOnly {
                 let rect = Self.interpolated(from: from, to: target, progress: CGFloat(t), within: bounds)
                 let began = CACurrentMediaTime()
-                self.mover.setFrame(rect, on: window)
+                // One pass per frame; the completion sets the exact frame with the two-pass setFrame.
+                self.mover.setFrameOnce(rect, on: window)
                 if !timed {
                     timed = true
                     if CACurrentMediaTime() - began > Self.slowFrame {

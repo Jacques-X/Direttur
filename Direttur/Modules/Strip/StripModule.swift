@@ -13,6 +13,10 @@ final class StripModule: EventConsumer {
     private var enabled = false
     private var scrollRequired: CGEventFlags = []     // empty: modifier-scroll is off
     private weak var controller: StripController?
+    /// Scroll not yet applied on the main thread (guarded by `lock`). Trackpad scroll arrives at
+    /// 60–120 events a second and each applied step moves every visible window through Accessibility,
+    /// so events that arrive while the main thread is busy are summed into one step.
+    private var pendingScroll: (dx: Double, location: CGPoint)?
 
     init(config: StripConfig, controller: StripController) {
         self.config = config
@@ -78,8 +82,24 @@ final class StripModule: EventConsumer {
         let delta = abs(horizontal) >= abs(vertical) ? horizontal : vertical
         let location = event.location
 
-        DispatchQueue.main.async { [weak target] in
-            target?.scroll(byPixels: CGFloat(delta), at: location)
+        let needsDrain: Bool = lock.withLock {
+            if let pending = pendingScroll {
+                pendingScroll = (pending.dx + delta, location)
+                return false
+            }
+            pendingScroll = (delta, location)
+            return true
+        }
+        if needsDrain {
+            DispatchQueue.main.async { [weak self, weak target] in
+                guard let self else { return }
+                let step = self.lock.withLock { () -> (dx: Double, location: CGPoint)? in
+                    defer { self.pendingScroll = nil }
+                    return self.pendingScroll
+                }
+                guard let step else { return }
+                target?.scroll(byPixels: CGFloat(step.dx), at: step.location)
+            }
         }
         return nil
     }

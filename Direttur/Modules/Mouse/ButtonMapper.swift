@@ -149,6 +149,8 @@ final class ButtonMapper {
 
     private func handleSwipeDrag(_ event: CGEvent) -> CGEvent? {
         guard var state = swipe else { return event }
+        // Take the state out so `samples` is uniquely referenced and appends don't copy the array.
+        swipe = nil
         // Movement comes from the mouse's own deltas, not the pointer position: the pointer stops at
         // the edge of the screen (and is frozen during a swipe), but the deltas keep coming.
         let ddx = CGFloat(event.getDoubleValueField(.mouseEventDeltaX))

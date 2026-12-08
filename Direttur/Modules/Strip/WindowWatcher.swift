@@ -293,24 +293,73 @@ final class WindowWatcher {
         return knownKey(for: window)
     }
 
+    /// Seconds after `kAXWindowCreatedNotification` at which to try to register a new window.
+    /// Windows often report incomplete attributes at the instant they are created, and Mac Catalyst
+    /// apps (WhatsApp, Messages-style apps) can take most of a second before the window has its
+    /// standard subrole and a settable size. A window that is still not eligible after the last try
+    /// (a dialog, a fixed-size panel) is left alone; focusing it later tries once more.
+    static let registrationDelays: [TimeInterval] = [0.15, 0.5, 1.5]
+
+    private func registerWhenReady(_ element: AXUIElement, attempt: Int) {
+        let delays = Self.registrationDelays
+        guard attempt < delays.count else { return }
+        let wait = delays[attempt] - (attempt > 0 ? delays[attempt - 1] : 0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, self.isRunning else { return }
+            if let window = self.register(element) {
+                self.delegate?.watcher(self, windowAppeared: window)
+            } else if self.knownKey(for: element) == nil {
+                self.registerWhenReady(element, attempt: attempt + 1)
+            }
+        }
+    }
+
+    /// Takes on a focused window that was missed when it was created (it was not ready in time, or
+    /// its app reuses a window it had ordered out, as some Catalyst apps do when reopened from the
+    /// Dock). Returns its key once it is on the strip's list.
+    private func adoptFocusedWindow(ofApp element: AXUIElement, candidate: AXUIElement?) -> String? {
+        let window: AXUIElement?
+        if let candidate, candidate.string(kAXRoleAttribute) == kAXWindowRole {
+            window = candidate
+        } else {
+            window = element.focusedWindow
+        }
+        guard let window, let managed = register(window) else { return nil }
+        delegate?.watcher(self, windowAppeared: managed)
+        return managed.key
+    }
+
+    /// Drops this app's windows that no longer exist but whose close was never reported. Some apps
+    /// (Mac Catalyst ones such as WhatsApp among them) do not always send
+    /// `kAXUIElementDestroyedNotification`, which left an empty slot on the strip. Runs when the app
+    /// is activated, so it costs one Accessibility call per known window of that app only.
+    private func pruneVanishedWindows(of app: AXUIElement) {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(app, &pid) == .success else { return }
+        for (key, window) in known where window.pid == pid {
+            var role: CFTypeRef?
+            let result = AXUIElementCopyAttributeValue(window.element, kAXRoleAttribute as CFString, &role)
+            guard result == .invalidUIElement else { continue }
+            known[key] = nil
+            delegate?.watcher(self, windowGone: key)
+        }
+    }
+
     private func handle(element: AXUIElement, notification: String) {
         guard isRunning else { return }
         switch notification {
         case kAXWindowCreatedNotification:
-            // Windows often report incomplete attributes at the instant they are created.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                guard let self, self.isRunning, let window = self.register(element) else { return }
-                self.delegate?.watcher(self, windowAppeared: window)
-            }
+            registerWhenReady(element, attempt: 0)
 
         case kAXFocusedWindowChangedNotification:
             // The element is normally the newly focused window itself.
-            if let key = knownKey(for: element) ?? focusedKey(ofApp: element) {
+            if let key = knownKey(for: element) ?? focusedKey(ofApp: element) ?? adoptFocusedWindow(ofApp: element, candidate: element) {
                 delegate?.watcher(self, windowFocused: key)
             }
 
         case kAXApplicationActivatedNotification:
-            if let key = focusedKey(ofApp: element) {
+            pruneVanishedWindows(of: element)
+            if let key = focusedKey(ofApp: element) ?? adoptFocusedWindow(ofApp: element, candidate: nil) {
                 delegate?.watcher(self, windowFocused: key)
             }
 

@@ -23,6 +23,7 @@ final class QuitOnClose {
     private var workspaceTokens: [NSObjectProtocol] = []
     /// One pending check per app, so closing several windows at once checks once.
     private var pendingChecks: [pid_t: DispatchWorkItem] = [:]
+    private var rescanWork: DispatchWorkItem?
     private let ownPID = ProcessInfo.processInfo.processIdentifier
 
     /// How long to wait after a window closes before looking. Apps that swap one window for another
@@ -63,7 +64,7 @@ final class QuitOnClose {
         // Windows on other Spaces become visible to Accessibility once you go there.
         workspaceTokens.append(center.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.rescan() })
+        ) { [weak self] _ in self?.scheduleRescan() })
         Log.windows.info("Quit on close is on")
     }
 
@@ -71,13 +72,28 @@ final class QuitOnClose {
         isRunning = false
         for token in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
         workspaceTokens.removeAll()
+        rescanWork?.cancel()
+        rescanWork = nil
         for pid in Array(observed) { forget(pid) }
     }
 
+    /// Swiping through several Spaces sends one notification per Space; sweep once they stop.
+    private func scheduleRescan() {
+        rescanWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.rescan() }
+        rescanWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
     private func rescan() {
+        rescanWork = nil
         guard isRunning else { return }
         for pid in observed {
-            for window in Self.windows(of: AXUIElementCreateApplication(pid)) { watch(window, pid: pid) }
+            let known = seen[pid] ?? []
+            for window in AXUIElementCreateApplication(pid).windows ?? []
+            where !known.contains(where: { CFEqual($0, window) }) && Self.isWindow(window) {
+                watch(window, pid: pid)
+            }
         }
     }
 

@@ -1601,6 +1601,42 @@ revoked (fallback, one log line).
 
 ---
 
+### Addendum: WhatsApp and other Catalyst windows on the strip, speed fixes — 8 December 2026 (not yet built or run)
+
+Written without Xcode (no build, no tests run). Report: WhatsApp (a Mac Catalyst app) was not managed correctly
+on the strip. Causes found by reading the code, not reproduced:
+
+- **New windows got one chance.** `WindowWatcher` tried to register a created window once, 0.15 s after
+  `kAXWindowCreatedNotification`; a window that was not yet a standard, resizable window then was never taken
+  on (until a Space change). Catalyst windows can take longer. It now tries at 0.15, 0.5 and 1.5 s
+  (`WindowWatcher.registrationDelays`).
+- **Missed windows stayed missed.** When a window that is not on the list gets focus (focused window changed,
+  or its app activated, e.g. reopening WhatsApp from the Dock), the watcher now registers it if it is eligible
+  (`adoptFocusedWindow`), so it joins the strip instead of floating.
+- **Closed windows that never reported closing** left an empty slot. On app activation the watcher drops that
+  app's known windows whose element answers `kAXErrorInvalidUIElement` (`pruneVanishedWindows`).
+
+Speed (from a read-only audit of the code):
+
+- Option-scroll of the strip: events that arrive while the main thread is busy are summed into one step
+  (`StripModule.pendingScroll`) instead of one Accessibility pass per event.
+- Glides set position + size once per frame (`WindowMover.setFrameOnce`); the last frame keeps the two-pass
+  `setFrame`. This halves the Accessibility calls per frame and stops normal apps landing in `slowPIDs`.
+- The config watcher ignores writes to its directory unless `config.json`'s inode, size or modification time
+  changed (`PreferencesStore.fileSignature`); `strip-state.json` writes no longer reopen and re-read the config.
+- Quit on Close debounces its Space-change rescan (0.4 s) and skips windows it already watches.
+- Swipe the Strip (mouse) no longer copies its sample array on every drag event.
+
+Tests: `ConfigFileSignatureTests`, `WindowMoverPassTests`. The watcher changes depend on live Accessibility
+and have no unit test. To check: open and close WhatsApp's window, reopen it from the Dock, and watch the strip
+(`log show --info --last 5m --predicate 'subsystem == "com.jacquesx.Direttur"'`).
+
+Not changed, still open from the same audit: overview thumbnails captured at up to 1600 px every 1.5 s and
+kept after the overview closes; clipboard images re-encoded to PNG on the main thread (up to 200 MB kept);
+two global drag monitors (shelf, convert) waking the main thread on every drag; AX calls on every click
+(snap-to-edges capture, strip mouse-up check); `CFPreferencesAppSynchronize` and a new `CVDisplayLink` per
+scroll burst on the input thread.
+
 # Audit (12 Nov 2026)
 
 ### Status (28 Nov 2026)
